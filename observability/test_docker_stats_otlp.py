@@ -36,7 +36,7 @@ class StatsTest(unittest.TestCase):
             {'ID': OTHER_ID, 'Name': 'other', 'CPUPerc': '33.3%'},
             {'ID': STOPPED_ID, 'Name': 'db', 'CPUPerc': '0.0%'},
         ], 123)['resourceMetrics'][0]['scopeMetrics'][0]['metrics']
-        mapped = {metric['name']: (metric['unit'], metric['gauge']['dataPoints']) for metric in metrics}
+        mapped = {metric['name']: (metric.get('unit'), metric['gauge']['dataPoints']) for metric in metrics}
         prefix = 'm8.docker.container.'
         self.assertEqual([p['asInt'] for p in mapped[prefix + 'state'][1]], ['2', '5'])
         self.assertEqual([p['asDouble'] for p in mapped[prefix + 'cpu.percent'][1]], [128.5])
@@ -50,6 +50,19 @@ class StatsTest(unittest.TestCase):
                          {'compose_project': 'm8-demo', 'compose_service': 'api', 'container_name': 'api'})
         for disallowed in (RUNNING_ID, STOPPED_ID, OTHER_ID, 'ignored-command', 'ignored-label'):
             self.assertNotIn(disallowed, json.dumps(metrics))
+
+    def test_cpu_percentage_and_state_units_avoid_prometheus_ratio_suffix(self):
+        containers = sampler.project_containers([container(RUNNING_ID, 'api')], 'm8-demo')
+        payload = sampler.otlp_payload('m8-demo', containers, [
+            {'ID': RUNNING_ID, 'Name': 'api', 'CPUPerc': '0.00%'},
+        ], 123)
+        metrics = {m['name']: m for m in payload['resourceMetrics'][0]['scopeMetrics'][0]['metrics']}
+        with self.subTest(metric='cpu'):
+            cpu = metrics['m8.docker.container.cpu.percent']
+            self.assertEqual(cpu['unit'], '%')
+            self.assertEqual(cpu['gauge']['dataPoints'][0]['asDouble'], 0.0)
+        with self.subTest(metric='state'):
+            self.assertNotIn('unit', metrics['m8.docker.container.state'])
 
     def test_unavailable_and_mismatched_samples(self):
         containers = sampler.project_containers([container(RUNNING_ID, 'api')], 'm8-demo')

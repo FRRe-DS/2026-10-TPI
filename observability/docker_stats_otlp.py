@@ -82,8 +82,10 @@ def otlp_payload(project, containers, stats, timestamp_ns):
         if value is None:
             return
         metric = metrics.setdefault(name, {
-            'name': 'm8.docker.container.' + name, 'unit': unit, 'gauge': {'dataPoints': []},
+            'name': 'm8.docker.container.' + name, 'gauge': {'dataPoints': []},
         })
+        if unit is not None:
+            metric['unit'] = unit
         number = {'asDouble': value} if isinstance(value, float) else {'asInt': str(value)}
         metric['gauge']['dataPoints'].append({
             'attributes': labels, 'timeUnixNano': str(timestamp_ns), **number,
@@ -93,14 +95,14 @@ def otlp_payload(project, containers, stats, timestamp_ns):
         labels = attributes(compose_project=project, compose_service=row['Service'],
                             container_name=row['Name'])
         state = row.get('State')
-        point('state', '1', labels, STATES.get(state, 0))
+        point('state', None, labels, STATES.get(state, 0))
         stat = stats_by_id.get(container_id)
         # Puede detenerse/reemplazarse entre ps y stats; no imputar muestras ausentes.
         if state != 'running' or not stat or stat.get('Name') != row['Name']:
             continue
         memory = stat.get('MemUsage', '').split('/')
         network = stat.get('NetIO', '').split('/')
-        point('cpu.percent', '1', labels, read_percent(stat.get('CPUPerc', '')))
+        point('cpu.percent', '%', labels, read_percent(stat.get('CPUPerc', '')))
         if len(memory) == 2:
             point('memory.usage', 'By', labels, read_size(memory[0]))
             point('memory.limit', 'By', labels, read_size(memory[1]))

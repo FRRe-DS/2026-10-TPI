@@ -38,12 +38,22 @@ describe('NotificationsService', () => {
   it('delega el envío a SendNotificationUseCase pasando eventId y retryPending', async () => {
     const result = await service.send(notification, 'event-1', true);
 
-    expect(useCaseMock.execute).toHaveBeenCalledWith(notification, 'event-1', true);
+    expect(useCaseMock.execute).toHaveBeenCalledWith(notification, 'event-1', true, 'direct');
     expect(result).toEqual({
       success: true,
       id: 'notification-1',
       status: 'SENT',
     });
+  });
+
+  it('marks a manual reattempt even when the original has no eventId', async () => {
+    repoMock.findMany.mockResolvedValueOnce([
+      { ...notification, id: 'failed', eventId: null, status: 'FAILED', lastError: null,
+        retryCount: 3, createdAt: new Date(), updatedAt: new Date() },
+    ]);
+
+    await expect(service.retry('failed')).resolves.toMatchObject({ notificacionId: 'failed', status: 'SENT' });
+    expect(useCaseMock.execute).toHaveBeenCalledWith(expect.objectContaining(notification), undefined, true, 'manual');
   });
 
   it('obtiene los logs filtrando por destinatario y estado válido', async () => {

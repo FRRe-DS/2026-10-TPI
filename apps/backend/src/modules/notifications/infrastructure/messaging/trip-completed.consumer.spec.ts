@@ -1,7 +1,16 @@
+import { EventEmitter } from 'node:events';
 import { ConsumeMessage, Channel, ChannelModel } from 'amqplib';
 import * as amqp from 'amqplib';
 import { NotificationsService } from '../../application/notifications.service';
 import { TripCompletedConsumer } from './trip-completed.consumer';
+import { getTraceHeaders, recordRabbit, reportTelemetry, traceOperation } from '../../../../observability/telemetry';
+
+jest.mock('../../../../observability/telemetry', () => ({
+  traceOperation: jest.fn((_name, operation) => operation()),
+  getTraceHeaders: jest.fn().mockReturnValue({}),
+  recordRabbit: jest.fn(),
+  reportTelemetry: jest.fn(),
+}));
 
 describe('TripCompletedConsumer', () => {
   const rabbitVariables = [
@@ -40,6 +49,7 @@ describe('TripCompletedConsumer', () => {
   let bindQueue: jest.Mock;
   let sendToQueue: jest.Mock;
   let waitForConfirms: jest.Mock;
+  let channelEvents: EventEmitter;
   let ack: jest.Mock;
   let nack: jest.Mock;
   let closeChannel: jest.Mock;
@@ -55,6 +65,8 @@ describe('TripCompletedConsumer', () => {
     }) as ConsumeMessage;
 
   beforeEach(() => {
+    jest.clearAllMocks();
+    jest.mocked(getTraceHeaders).mockReturnValue({});
     originalEnvironment = Object.fromEntries(
       rabbitVariables.map((name) => [name, process.env[name]]),
     );
@@ -73,7 +85,8 @@ describe('TripCompletedConsumer', () => {
     nack = jest.fn();
     closeChannel = jest.fn().mockResolvedValue(undefined);
     closeConnection = jest.fn().mockResolvedValue(undefined);
-    const channel = {
+    channelEvents = new EventEmitter();
+    const channel = Object.assign(channelEvents, {
       assertExchange,
       assertQueue,
       bindQueue,
@@ -92,7 +105,7 @@ describe('TripCompletedConsumer', () => {
       ack,
       nack,
       close: closeChannel,
-    } as unknown as Channel;
+    }) as unknown as Channel;
     const connection = {
       createConfirmChannel: jest.fn().mockResolvedValue(channel),
       on: jest.fn(),
@@ -168,13 +181,11 @@ describe('TripCompletedConsumer', () => {
       },
       'evt-trip-1',
       false,
+      'rabbit',
     );
     expect(ack).toHaveBeenCalledWith(message);
-    expect(send).toHaveBeenCalledWith(
-      expect.any(Object),
-      'evt-trip-1',
-      false,
-    );
+    expect(recordRabbit).toHaveBeenCalledTimes(1);
+    expect(recordRabbit).toHaveBeenCalledWith('processed');
   });
 
   it('moves malformed events to the durable failed queue', async () => {
@@ -197,6 +208,8 @@ describe('TripCompletedConsumer', () => {
     );
     expect(ack).toHaveBeenCalledWith(message);
     expect(nack).not.toHaveBeenCalled();
+    expect(recordRabbit).toHaveBeenCalledTimes(1);
+    expect(recordRabbit).toHaveBeenCalledWith('malformed');
   });
 
   it('schedules a provider failure for delayed retry', async () => {
@@ -222,6 +235,8 @@ describe('TripCompletedConsumer', () => {
       }),
     );
     expect(waitForConfirms).toHaveBeenCalled();
+    expect(recordRabbit).toHaveBeenCalledTimes(1);
+    expect(recordRabbit).toHaveBeenCalledWith('retry');
     expect(ack).toHaveBeenCalledWith(message);
     expect(nack).not.toHaveBeenCalled();
   });
@@ -277,6 +292,98 @@ describe('TripCompletedConsumer', () => {
       }),
     );
     expect(ack).toHaveBeenCalledWith(message);
+    expect(recordRabbit).toHaveBeenCalledTimes(1);
+    expect(recordRabbit).toHaveBeenCalledWith('failed');
+  });
+
+  it('uses only traceparent for telemetry, preserving producer headers and redacting send errors', async () => {
+    const traceparent = '00-0123456789abcdef0123456789abcdef-0123456789abcdef-01';
+    const outgoing = '00-0123456789abcdef0123456789abcdef-1111111111111111-01';
+    jest.mocked(getTraceHeaders).mockReturnValue({ traceparent: outgoing });
+    send.mockRejectedValueOnce(new Error('private smtp error'));
+    await consumer.onModuleInit();
+    const message = makeMessage({
+      eventoId: 'private-event', tipo: 'trip.completed', origen: 'sender', ocurridoEn: 'now',
+      viajeId: 'private-trip', destinatarios: [{ usuarioId: 'private-user' }],
+    });
+    message.properties.headers = { traceparent, baggage: 'secret=value', Baggage: 'private=value', 'x-existing': 42 };
+
+    messageHandler(message);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(traceOperation).toHaveBeenCalledWith('rabbit.notification.consume', expect.any(Function), {
+      consumer: true, traceparent,
+    });
+    expect(send).toHaveBeenCalledWith(expect.any(Object), 'private-event', false, 'rabbit');
+    expect(sendToQueue).toHaveBeenCalledWith('notifications.retry', message.content, expect.objectContaining({
+      headers: {
+        traceparent: outgoing,
+        baggage: 'secret=value',
+        Baggage: 'private=value',
+        'x-existing': 42,
+        'x-notification-retry-count': 1,
+      },
+    }));
+    expect(reportTelemetry).toHaveBeenCalledWith('ERROR', 'rabbit.notification.processing_failed');
+    expect(JSON.stringify(jest.mocked(reportTelemetry).mock.calls)).not.toMatch(/private|secret/);
+  });
+
+  it('counts only after a publisher confirm and preserves producer headers without an active span', async () => {
+    let confirm!: () => void;
+    waitForConfirms.mockReturnValueOnce(new Promise<void>((resolve) => { confirm = resolve; }));
+    await consumer.onModuleInit();
+    const message = makeMessage({});
+    const traceparent = '00-0123456789abcdef0123456789abcdef-0123456789abcdef-01';
+    message.properties.headers = { traceparent, baggage: 'legacy=value', 'x-existing': 42 };
+
+    messageHandler(message);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(sendToQueue).toHaveBeenCalledWith('notifications.failed', message.content, expect.objectContaining({
+      persistent: true,
+      headers: {
+        traceparent,
+        baggage: 'legacy=value',
+        'x-existing': 42,
+        'x-failure-reason': 'el payload no cumple el contrato trip.completed',
+      },
+    }));
+    expect(sendToQueue.mock.calls[0][2]).not.toHaveProperty('mandatory');
+    expect(channelEvents.listenerCount('return')).toBe(0);
+    expect(recordRabbit).not.toHaveBeenCalled();
+    expect(ack).not.toHaveBeenCalled();
+    confirm();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(recordRabbit).toHaveBeenCalledTimes(1);
+    expect(recordRabbit).toHaveBeenCalledWith('malformed');
+    expect(ack).toHaveBeenCalledWith(message);
+    expect(nack).not.toHaveBeenCalled();
+  });
+
+  it('does not add any tracing headers if neither producer nor active span supplies them', async () => {
+    await consumer.onModuleInit();
+    const message = makeMessage({});
+
+    messageHandler(message);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(sendToQueue.mock.calls[0][2].headers).toEqual({
+      'x-failure-reason': 'el payload no cumple el contrato trip.completed',
+    });
+  });
+
+  it('counts a nack with requeue, not a confirmed publish, on a rejected publisher confirm', async () => {
+    waitForConfirms.mockRejectedValueOnce(new Error('secret broker message'));
+    await consumer.onModuleInit();
+    const message = makeMessage({});
+
+    messageHandler(message);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(ack).not.toHaveBeenCalled();
+    expect(nack).toHaveBeenCalledWith(message, false, true);
+    expect(recordRabbit).toHaveBeenCalledTimes(1);
+    expect(recordRabbit).toHaveBeenCalledWith('requeued');
+    expect(channelEvents.listenerCount('return')).toBe(0);
   });
 
   it('closes the RabbitMQ channel and connection during shutdown', async () => {

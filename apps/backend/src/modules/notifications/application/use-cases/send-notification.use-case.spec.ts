@@ -2,6 +2,13 @@ import { SendNotificationUseCase } from './send-notification.use-case';
 import { NotificationLogRepositoryPort } from '../../domain/ports/notification-log.repository.port';
 import { NotificationSenderPort } from '../../domain/ports/notification-sender.port';
 import { NotificationChannelDto } from '../dto/send-notification.dto';
+import { recordNotification, reportTelemetry, traceOperation } from '../../../../observability/telemetry';
+
+jest.mock('../../../../observability/telemetry', () => ({
+  traceOperation: jest.fn((_name, operation) => operation()),
+  recordNotification: jest.fn(),
+  reportTelemetry: jest.fn(),
+}));
 
 describe('SendNotificationUseCase', () => {
   let useCase: SendNotificationUseCase;
@@ -16,6 +23,7 @@ describe('SendNotificationUseCase', () => {
   };
 
   beforeEach(() => {
+    jest.clearAllMocks();
     sender = { send: jest.fn() } as jest.Mocked<NotificationSenderPort>;
     logRepository = {
       create: jest.fn().mockResolvedValue({ id: 'notification-1' }),
@@ -38,6 +46,10 @@ describe('SendNotificationUseCase', () => {
       }),
     );
     expect(result).toEqual({ success: true, id: 'notification-1', status: 'SENT' });
+    expect(recordNotification).toHaveBeenCalledTimes(1);
+    expect(recordNotification).toHaveBeenCalledWith('accepted', false);
+    expect(traceOperation).toHaveBeenCalledWith('notification.send', expect.any(Function));
+    expect(traceOperation).toHaveBeenCalledWith('notification.smtp.send', expect.any(Function));
   });
 
   it('reintenta tres veces y registra FAILED cuando todos los envíos SMTP fallan', async () => {
@@ -55,6 +67,12 @@ describe('SendNotificationUseCase', () => {
       }),
     );
     expect(result).toEqual({ success: false, id: 'notification-1', status: 'FAILED' });
+    expect(recordNotification).toHaveBeenCalledTimes(1);
+    expect(recordNotification).toHaveBeenCalledWith('failed', true);
+    expect(reportTelemetry).toHaveBeenCalledWith('ERROR', 'notification.delivery.failed');
+    expect(JSON.stringify(jest.mocked(reportTelemetry).mock.calls)).not.toMatch(
+      /SMTP no disponible|pasajero@ejemplo.com/,
+    );
   });
 
   it('registra los reintentos usados si el envío finalmente tiene éxito', async () => {
@@ -74,5 +92,61 @@ describe('SendNotificationUseCase', () => {
       }),
     );
     expect(result).toEqual({ success: true, id: 'notification-1', status: 'SENT' });
+    expect(recordNotification).toHaveBeenCalledTimes(1);
+    expect(recordNotification).toHaveBeenCalledWith('accepted', true);
+  });
+
+  it('counts a persisted unsupported channel as failed without an SMTP retry', async () => {
+    await useCase.execute({ ...dto, channel: NotificationChannelDto.PUSH });
+
+    expect(sender.send).not.toHaveBeenCalled();
+    expect(recordNotification).toHaveBeenCalledTimes(1);
+    expect(recordNotification).toHaveBeenCalledWith('failed', false);
+  });
+
+  it('does not count a committed result before persistence resolves', async () => {
+    let finishCreate!: (record: { id: string }) => void;
+    logRepository.create.mockImplementationOnce(() => new Promise((resolve) => {
+      finishCreate = resolve;
+    }));
+    const operation = useCase.execute(dto);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(logRepository.create).toHaveBeenCalledTimes(1);
+    expect(recordNotification).not.toHaveBeenCalled();
+    finishCreate({ id: 'persisted' });
+    await operation;
+    expect(recordNotification).toHaveBeenCalledWith('accepted', false);
+  });
+
+  it.each(['SENT', 'PENDING'] as const)('does not count replay of an existing %s row', async (status) => {
+    logRepository.findByEventId = jest.fn().mockResolvedValue({ id: 'existing', status });
+
+    await expect(useCase.execute(dto, 'evt-replayed')).resolves.toMatchObject({ status, duplicate: true });
+
+    expect(sender.send).not.toHaveBeenCalled();
+    expect(logRepository.create).not.toHaveBeenCalled();
+    expect(recordNotification).not.toHaveBeenCalled();
+  });
+
+  it.each(['manual', 'rabbit'] as const)('traces %s sends but excludes them from the functional rates', async (source) => {
+    await expect(useCase.execute(dto, undefined, true, source)).resolves.toMatchObject({
+      id: 'notification-1', status: 'SENT',
+    });
+
+    expect(logRepository.create).toHaveBeenCalledTimes(1);
+    expect(recordNotification).not.toHaveBeenCalled();
+    expect(reportTelemetry).toHaveBeenCalledWith('INFO', 'notification.delivery.accepted');
+  });
+
+  it('preserves a failed duplicate insert without counting the unpersisted SMTP acceptance', async () => {
+    const uniqueConflict = Object.assign(new Error('unique constraint'), { code: 'P2002' });
+    logRepository.findByEventId = jest.fn().mockResolvedValue({ id: 'existing', status: 'FAILED' });
+    logRepository.create.mockRejectedValueOnce(uniqueConflict);
+
+    await expect(useCase.execute(dto, 'evt-duplicate')).rejects.toBe(uniqueConflict);
+
+    expect(sender.send).toHaveBeenCalledTimes(1);
+    expect(recordNotification).not.toHaveBeenCalled();
+    expect(reportTelemetry).toHaveBeenCalledWith('ERROR', 'notification.persistence.failed');
   });
 });

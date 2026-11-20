@@ -2,7 +2,6 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
-  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import {
@@ -10,7 +9,7 @@ import {
   NotificationChannelDto,
   SendNotificationDto,
 } from './dto/send-notification.dto';
-import { SendNotificationUseCase } from './use-cases/send-notification.use-case';
+import { NotificationSource, SendNotificationUseCase } from './use-cases/send-notification.use-case';
 import {
   NotificationLogRecord,
   NotificationLogRepositoryPort,
@@ -62,8 +61,6 @@ export interface NotificationSendResult {
 
 @Injectable()
 export class NotificationsService {
-  private readonly logger = new Logger(NotificationsService.name);
-
   constructor(
     private readonly sendNotificationUseCase: SendNotificationUseCase,
     private readonly notificationLogRepository: NotificationLogRepositoryPort,
@@ -73,9 +70,9 @@ export class NotificationsService {
     dto: SendNotificationDto,
     eventId?: string,
     retryPending = false,
+    source: NotificationSource = 'direct',
   ): Promise<NotificationSendResult> {
-    this.logger.log(`Enviando notificación [${dto.channel}] a: ${dto.recipient}`);
-    return this.sendNotificationUseCase.execute(dto, eventId, retryPending);
+    return this.sendNotificationUseCase.execute(dto, eventId, retryPending, source);
   }
 
   async getLogs(recipient?: string, status?: string) {
@@ -239,6 +236,7 @@ export class NotificationsService {
       },
       log.eventId ?? undefined,
       true,
+      'manual',
     );
 
     return this.toUnifiedNotification({

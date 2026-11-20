@@ -1,0 +1,37 @@
+name: m8-observability
+
+services:
+  lgtm:
+    image: grafana/otel-lgtm:0.11.11@sha256:f9f6310025dc4e1ae1bd4f44dc24ffcbaa354c3daccdc1edf8d0d96d2bd972d2
+    ports:
+      - '127.0.0.1:${M8_GRAFANA_PORT:-3300}:3000'
+      - '127.0.0.1:${M8_OTLP_HTTP_PORT:-4318}:4318'
+    environment:
+      GF_PATHS_PROVISIONING: /otel-lgtm/grafana/conf/provisioning
+      GF_AUTH_ANONYMOUS_ENABLED: 'true'
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      # En Grafana 12.2 habilita Explore para Viewer, sin permiso de guardar dashboards.
+      GF_USERS_VIEWERS_CAN_EDIT: 'true'
+      GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION: 'true'
+      GF_ANALYTICS_REPORTING_ENABLED: 'false'
+      GF_ANALYTICS_CHECK_FOR_UPDATES: 'false'
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: 'false'
+      GF_PLUGINS_PREINSTALL_DISABLED: 'true'
+    volumes:
+      # ro,z conserva solo lectura y comparte la etiqueta SELinux entre proyectos locales.
+      - './grafana/provider.yml:/otel-lgtm/grafana/conf/provisioning/dashboards/m8.yaml:ro,z'
+      - './grafana/dashboards:/otel-lgtm/m8-dashboards:ro,z'
+    healthcheck:
+      test: [CMD-SHELL, 'test -f /tmp/ready && curl -fsS --max-time 3 http://127.0.0.1:3000/api/health >/dev/null && curl -fsS --max-time 3 http://127.0.0.1:13133/ready >/dev/null']
+      interval: 5s
+      timeout: 7s
+      start_period: 60s
+      retries: 10
+    networks:
+      observability:
+        aliases: [m8-lgtm]
+
+networks:
+  observability:
+    external: true
+    name: m8-observability

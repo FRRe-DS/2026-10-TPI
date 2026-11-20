@@ -1,0 +1,14 @@
+# Overlay opt-in para conectar únicamente el backend al stack local de observabilidad.
+services:
+  backend:
+    environment:
+      OTEL_SDK_DISABLED: ${OTEL_SDK_DISABLED:-false}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://m8-lgtm:4318}
+      OTEL_SERVICE_NAME: ${OTEL_SERVICE_NAME:-m8-backend}
+    networks:
+      - observability
+
+networks:
+  observability:
+    external: true
+    name: m8-observability

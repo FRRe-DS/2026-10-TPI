@@ -1,35 +1,53 @@
-# Observabilidad local de M8
+# Observabilidad de M8 con Grafana Cloud
 
-El stack de observabilidad se ejecuta por separado: **Grafana** consulta métricas en **Prometheus**, trazas en **Tempo** y logs en **Loki**. El Collector recibe las tres señales por OTLP/HTTP. Usá un entorno de desarrollo aislado y solo datos sintéticos; no conectes este stack a servicios de producción.
+La observabilidad es opcional y se ejecuta por separado. El backend y el muestreador del host envían OTLP/HTTP a un **OpenTelemetry Collector local**. El Collector pasa métricas, trazas y logs a un proxy Nginx en una red interna; solo el proxy tiene las credenciales y envía las señales a Grafana Cloud por **HTTPS con verificación de certificado**, sin seguir redirecciones. Usá un entorno de desarrollo aislado y solo datos sintéticos: las señales salen del equipo y se almacenan en el stack Cloud.
 
 ## 1. Inicio
 
-Requisitos: Docker local (Engine en Linux o Docker Desktop en macOS), Compose v2 y Python 3.8+ en el host para las estadísticas. Desde la raíz del repositorio:
+Requisitos: Docker Engine **28.0 o posterior** (también si usás Docker Desktop) para el aislamiento del puerto en loopback, Docker Compose v2, acceso a un stack de Grafana Cloud y Python 3.8+ en el host para las estadísticas.
+
+### Configurar las credenciales del proxy
+
+En Grafana Cloud, abrí la configuración de ingesta **OpenTelemetry (OTLP)** del stack. Creá un token de una política de acceso limitada a **ese stack** y a los permisos `metrics:write`, `traces:write` y `logs:write`. Configurá estas variables en un archivo **fuera del repositorio**, dentro de un directorio privado con permisos `0700`. El archivo necesita permiso de lectura para el usuario del proxy (UID 101); podés usar `0444` siempre dentro del directorio `0700`:
+
+| Variable | Valor de la configuración de ingesta |
+| --- | --- |
+| `GRAFANA_CLOUD_OTLP_HOST` | Solo el hostname público de ingesta en formato `otlp-gateway-<región>.grafana.net`, sin `https://`, puerto ni `/otlp`. |
+| `GRAFANA_CLOUD_INSTANCE_ID` | ID de instancia indicado como usuario de la ingesta OTLP (Basic Auth). |
+| `GRAFANA_CLOUD_API_TOKEN` | Token de escritura de la política. |
+
+Usá una línea `NOMBRE=valor` por variable, sin comillas ni `export`. El proxy lee el archivo directamente, sin interpretar el shell ni heredar sus valores; rechaza las claves desnudas y duplicadas. No agregues las credenciales al `.env` ni al entorno de la app. Pasá solo la ruta absoluta en `M8_GRAFANA_ENV_FILE`; **no uses `--env-file`**. Compose monta el archivo de solo lectura únicamente en `grafana-egress`. Quien controla el daemon puede acceder al archivo: usá un motor local de confianza y revocá el token si queda expuesto.
+
+Desde la raíz del repositorio:
 
 ```sh
 # Una vez: compartir una red Docker entre dos proyectos Compose independientes.
 docker network ls --filter name='^m8-observability$' --format '{{.Name}}' | grep -qx m8-observability \
   || docker network create m8-observability
 
-docker compose -p m8-observability -f observability/compose.yml up -d --wait --wait-timeout 120
+export M8_GRAFANA_ENV_FILE=/ruta/privada/grafana-cloud.env
+docker compose -p m8-observability -f observability/compose.yml up -d --wait
 ```
 
-Abrí [M8 · Operación local](http://127.0.0.1:3300/d/m8-observability/) (carpeta **M8**). No requiere iniciar la aplicación. Grafana permite consultas en Explore como Viewer sin credenciales, sin guardar cambios; **no** es una instalación multiusuario. Solo se publican Grafana (`127.0.0.1:3300`) y OTLP/HTTP (`127.0.0.1:4318`). Los pares Docker de la red compartida también pueden acceder a los puertos internos: conectá solo servicios locales de confianza. No es necesario exponer OTLP/gRPC, los puertos de almacenamiento ni el daemon.
+Si migrás desde LGTM, detené primero el contenedor anterior para liberar el puerto 4318. El Collector (`docker.io/otel/opentelemetry-collector-contrib:0.148.0`) no monta el socket Docker, no sirve una UI local y no abre OTLP/gRPC. Solo publica OTLP/HTTP sin autenticación en `127.0.0.1:4318`. Los pares Docker de la red de observabilidad pueden acceder al receptor interno: conectá solo servicios locales de confianza. Si el puerto del host está ocupado, definí `M8_OTLP_HTTP_PORT`; el alias Docker conserva el puerto interno 4318.
 
-El stack fija `grafana/otel-lgtm:0.11.11` por digest multi-arquitectura (amd64 y arm64). El [Dockerfile de esa versión](https://github.com/grafana/docker-otel-lgtm/blob/v0.11.11/docker/Dockerfile) sitúa el aprovisionamiento en `/otel-lgtm/grafana/conf/provisioning`; se monta un proveedor adicional de solo lectura (`ro,z` para permitir la lectura en hosts con SELinux), sin reemplazar los [datasources incluidos](https://github.com/grafana/docker-otel-lgtm/blob/v0.11.11/docker/grafana-datasources.yaml): `prometheus`, `tempo` y `loki`. La demo no define almacenamiento persistente: `stop`/`start` mantienen el contenedor, pero al recrearlo se pierde su historial. Si el puerto 3300 o 4318 está ocupado, definí `M8_GRAFANA_PORT` o `M8_OTLP_HTTP_PORT` antes de ejecutar este Compose. El alias Docker sigue usando el puerto interno 4318.
+El proxy `grafana-egress` (`nginx:1.30.0-alpine`) no publica puertos ni se conecta a la red de la app. Solo comparte con el Collector un puente interno dedicado y tiene otro puente para llegar a Cloud. Acepta únicamente `POST` en las rutas OTLP de métricas, trazas y logs. Valida las variables del archivo al arrancar sin mostrar sus valores. `--wait` comprueba que ambos contenedores están en ejecución, no que Cloud recibió datos; verificalo desde Explore luego de emitir señales.
+
+### Importar el dashboard
+
+En el portal de tu stack, entrá a **Dashboards → New → Import** y subí [`observability/grafana/dashboards/m8.json`](../observability/grafana/dashboards/m8.json). Para `DS_PROMETHEUS`, elegí el datasource **Prometheus del mismo stack**. Podés guardar **M8 · Operación** en una carpeta del equipo. No hay aprovisionamiento local.
 
 ### Conectar el backend
 
 ```sh
 # Usá una copia de desarrollo, sin otra instancia de M8 (el Compose base fija nombres y puertos).
 export COMPOSE_PROJECT_NAME=m8-demo
-export OTEL_SDK_DISABLED=false OTEL_EXPORTER_OTLP_ENDPOINT=http://m8-lgtm:4318
 docker compose -f docker-compose.yml -f docker-compose.observability.yml up -d --build --wait
 ```
 
-El Compose base no depende del stack. El overlay conecta **solo el backend** a la red externa, conserva sus redes de aplicación y configura `OTEL_SDK_DISABLED=false`, `OTEL_EXPORTER_OTLP_ENDPOINT=http://m8-lgtm:4318` y `OTEL_SERVICE_NAME=m8-backend` por defecto. No hace falta usar `host.docker.internal`. Si el backend corre **en el host**, usá `OTEL_SDK_DISABLED=false OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318` al arrancarlo (o el puerto local elegido). Solo el valor literal `false` habilita el SDK; para apagarlo en el overlay, usá `OTEL_SDK_DISABLED=true` y recreá el backend.
+El Compose base sigue funcionando sin el Collector. El overlay conecta **solo el backend** a la red externa, conserva sus redes de aplicación y configura por defecto `OTEL_SDK_DISABLED=false`, `OTEL_EXPORTER_OTLP_ENDPOINT=http://m8-otel-collector:4318` y `OTEL_SERVICE_NAME=m8-backend`. Conserva los overrides de esas tres variables y el `.env` normal de la app; no le pases el archivo de Cloud. No hace falta usar `host.docker.internal`. Si el backend corre **en el host**, usá `OTEL_SDK_DISABLED=false OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318` al arrancarlo (o el puerto local elegido). Solo el valor literal `false` habilita el SDK; para apagarlo en el overlay, usá `OTEL_SDK_DISABLED=true` y recreá el backend.
 
-El protocolo predeterminado es `http/protobuf`. El endpoint base incluye `:4318` y no lleva `/v1/...`; para una señal específica se puede definir `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` u `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` con la URL **completa** terminada en `/v1/metrics`, `/v1/traces` o `/v1/logs`, respectivamente. Revisá que no haya overrides previos que desvíen la demo a otro destino. Si cambiás `OTEL_SERVICE_NAME`, actualizá el campo **Servicio OTEL** del dashboard y los filtros de Tempo/Loki.
+El overlay fija `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`. Antes de migrar, revisá el shell y el `.env` de la app: quitá endpoints obsoletos (incluidos `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` y `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`) y overrides de protocolo o encabezados por señal (`OTEL_EXPORTER_OTLP_{METRICS,TRACES,LOGS}_{PROTOCOL,HEADERS}`), así como cualquier `OTEL_EXPORTER_OTLP_HEADERS` anterior. La ingesta local no requiere credenciales. El endpoint base no lleva `/v1/...`; si necesitás un override de endpoint por señal, usá la URL local **completa** terminada en `/v1/metrics`, `/v1/traces` o `/v1/logs`. Si cambiás `OTEL_SERVICE_NAME`, actualizá el campo **Servicio OTEL** del dashboard y los filtros de Tempo/Loki.
 
 ### Medir los contenedores desde el host
 
@@ -49,7 +67,7 @@ Emite por OTLP/HTTP JSON a loopback: CPU (% de Docker, puede superar el 100 %), 
 
 ## 2. Consultas y significado de las tasas
 
-El Collector del [tag fijado](https://github.com/grafana/docker-otel-lgtm/blob/v0.11.11/docker/otelcol-config.yaml) reenvía OTLP al receptor de Prometheus 3.6.0. Su estrategia por defecto, `UnderscoreEscapingWithSuffixes`, normaliza puntos a `_`, agrega `_total` a los contadores y traduce las unidades `s`, `By` y `%` a `_seconds`, `_bytes` y `_percent`, sin duplicar un sufijo presente. La unidad `1` agrega `_ratio`: CPU usa `%` (no se divide por 100) y el código de estado no lleva unidad. Los histogramas explícitos se consultan por sus buckets clásicos.
+[Grafana Cloud convierte métricas OTLP a Prometheus](https://grafana.com/docs/grafana-cloud/send-data/otlp/otlp-format-considerations/): promueve `service.name` al label `service_name`, normaliza los puntos a `_`, agrega `_total` a los contadores y traduce unidades como `s`, `By` y `%` a `_seconds`, `_bytes` y `_percent`. CPU usa `%` (no se divide por 100) y el código de estado no lleva unidad. Los histogramas explícitos se consultan por sus buckets clásicos.
 
 | Instrumento OTLP | Serie Prometheus usada | Dimensiones |
 | --- | --- | --- |
@@ -60,29 +78,25 @@ El Collector del [tag fijado](https://github.com/grafana/docker-otel-lgtm/blob/v
 | `m8.rabbit.messages` | `m8_rabbit_messages_total` | `outcome=processed/retry/failed/malformed/requeued` |
 | `m8.docker.container.*` | `m8_docker_container_cpu_percent`, `m8_docker_container_memory_usage_bytes`, `m8_docker_container_network_rx_bytes`, `m8_docker_container_network_tx_bytes`, `m8_docker_container_state` | `compose_project`, `compose_service`, `container_name` |
 
-Las proporciones usan el incremento en el rango seleccionado. Con denominador cero no hay datos; si hay operaciones finalizadas pero ningún caso del numerador, el panel muestra 0 %. Una operación inicial crea la serie y no siempre cuenta como incremento observable: después de la primera exportación (normalmente ~60 s), repetí el escenario y esperá otro ciclo. Para verificar los nombres emitidos, después de ejecutar los escenarios consultá el datasource en **Explore → Prometheus** o listá los nombres `m8_`:
+Las proporciones usan el incremento en el rango seleccionado. Con denominador cero no hay datos; si hay operaciones finalizadas pero ningún caso del numerador, el panel muestra 0 %. Una operación inicial crea la serie y no siempre cuenta como incremento observable: después de la primera exportación (normalmente ~60 s), repetí el escenario y esperá otro ciclo. Para verificar los nombres emitidos, después de ejecutar los escenarios abrí **Explore**, elegí el datasource Prometheus del stack y ejecutá en modo Código:
 
-```sh
-curl -fsSG --max-time 10 \
-  'http://127.0.0.1:3300/api/datasources/proxy/uid/prometheus/api/v1/label/__name__/values' \
-  --data-urlencode 'match[]={__name__=~"m8_.*"}' | python3 -m json.tool
+```promql
+count by (__name__) ({__name__=~"m8_.*"})
 ```
 
 - **Notificaciones:** solo envíos directos con resultado final persistido. Éxito = el proveedor aceptó el mensaje, no confirma recepción. Reintento = más de un intento SMTP dentro del envío directo, tanto si termina aceptado como fallido. Los reintentos manuales no crean un nuevo caso para estas tasas.
-- **RabbitMQ:** sus entregas/reintentos se observan con trazas, logs y el contador de mensajería, pero **no** se incluyen en las dos tasas de notificaciones. Una primera entrega puede insertar una fila `FAILED` con `eventId` único antes de agotar los reintentos; no hay una transición terminal durable sobre esa misma fila. Los resultados `retry`, `failed` y `malformed` reflejan la confirmación de publicación del broker, no una garantía de enrutamiento. No interpretes una entrega de Rabbit como una finalización, ni esperes que un reintento de demostración termine en éxito.
+- **RabbitMQ:** sus entregas/reintentos se observan con trazas, logs y el contador de mensajería, pero **no** se incluyen en las dos tasas de notificaciones. El envío identificado por `eventId` queda `PENDING` mientras haya reintentos; si el proveedor acepta el mensaje se marca `SENT`, y si agota los reintentos se marca `FAILED`. Los resultados `retry`, `failed` y `malformed` reflejan la confirmación de publicación del broker, no una garantía de enrutamiento. No interpretes una entrega de Rabbit como una finalización.
 - **QR:** cuentan las solicitudes válidas que alcanzan la lógica de generación y persistencia; las rechazadas por validación previa no cuentan para esta tasa. Si Prisma falla pero la generación responde correctamente con el respaldo en memoria, cuenta como éxito y emite la advertencia correlacionada `qr.persistence.fallback`.
 
 ## 3. Demostración reproducible, sin datos reales
 
-Los comandos suponen puertos locales por defecto y un despliegue de demo recién levantado. Confirmá que SMTP apunta a Mailpit (`http://127.0.0.1:8025`) y no a un proveedor real. Después de cada escenario, abrí **Explore → Tempo** y elegí **Trace ID** para buscar la traza indicada. En **Explore → Loki**, usá el mismo ID del comando en:
+Los comandos suponen puertos locales por defecto y un despliegue de demo recién levantado. Confirmá que SMTP apunta a Mailpit (`http://127.0.0.1:8025`) y no a un proveedor real. Después de cada escenario, abrí **Explore** en tu stack Cloud, seleccioná el datasource **Tempo** y buscá por **Trace ID**. Para correlacionar los logs en el datasource **Loki** del mismo stack, usá el mismo ID:
 
 ```logql
 {service_name="m8-backend"} | trace_id = "<Trace ID>"
 ```
 
-`trace_id` es un metadato estructurado, no parte del texto del log. Usá `| trace_id = "…"` para correlacionar, no `|= "<Trace ID>"` (que solo busca en el texto). Si consultás la API de Loki con `X-Loki-Response-Encoding-Flags: categorize-labels`, la respuesta lo devuelve en `data.result[].values[][2].structuredMetadata.trace_id`; sin ese encabezado aparece en `data.result[].stream.trace_id`.
-
-En la vista de trazas también se puede usar el enlace a logs del span. No pegues tokens QR/JWT, cuerpos, destinatarios reales ni credenciales en Grafana o en evidencia de la prueba; los IDs de traza y los nombres de operaciones son suficientes.
+`trace_id` es un metadato estructurado, no parte del texto del log. Usá `| trace_id = "…"` para correlacionar, no `|= "<Trace ID>"` (que solo busca en el texto). Si tu stack tiene configurado el enlace de trazas a logs, también podés abrirlo desde el span. No pegues tokens QR/JWT, cuerpos, destinatarios reales ni credenciales en Grafana o en evidencia de la prueba; los IDs de traza y los nombres de operaciones son suficientes.
 
 ### QR y HTTP
 
@@ -147,21 +161,21 @@ publicar_demo
 ```
 
 1. Con Mailpit activo, buscá `rabbit.notification.consume`, `notification.send` y `notification.smtp.send` en Tempo, el log `rabbit.notification.processed` en Loki y el correo de prueba en Mailpit.
-2. **Solo en tu demo**, ejecutá `docker compose -f docker-compose.yml -f docker-compose.observability.yml stop mailpit` y después `publicar_demo` para obtener otro Trace ID. Mantené Mailpit detenido para observar `rabbit.notification.retry_scheduled` y los errores `notification.delivery.failed` o `rabbit.notification.processing_failed`. Con los valores por defecto, los reintentos de cola esperan 30 s; dejá pasar al menos un reintento antes de consultar la traza. Dejala correr hasta agotar los reintentos si querés ver `rabbit.notification.retries_exhausted`. El panel de estado Docker debe mostrar Mailpit detenido y el panel de Rabbit su actividad, sin modificar las tasas de envíos directos.
+2. **Solo en tu demo**, ejecutá `docker compose -f docker-compose.yml -f docker-compose.observability.yml stop mailpit` y después `publicar_demo` para obtener otro Trace ID. Mantené Mailpit detenido para observar `rabbit.notification.retry_scheduled` y los errores `notification.delivery.failed` o `rabbit.notification.processing_failed`. Con los valores por defecto, los reintentos de cola esperan 30, 60 y 120 s sucesivamente. El envío queda `PENDING` entre intentos; dejá pasar al menos un reintento antes de consultar la traza. Mantené Mailpit detenido durante todo el backoff si querés ver `rabbit.notification.retries_exhausted` y el estado final `FAILED`. El panel de estado Docker debe mostrar Mailpit detenido y el panel de Rabbit su actividad, sin modificar las tasas de envíos directos.
 3. Restaurá Mailpit con `docker compose -f docker-compose.yml -f docker-compose.observability.yml start mailpit`. Publicá un **evento nuevo** para verificar la recuperación; el anterior puede terminar en la cola `.failed`. Los logs de Loki deben permitir identificar el error con el mismo Trace ID de Tempo, sin incluir los datos del mensaje.
 
-### Collector y dashboard fuera de servicio
+### Collector fuera de servicio
 
-En la terminal original (o indicá el mismo nombre de proyecto que usaste para iniciar observabilidad):
+En la terminal original (con `M8_GRAFANA_ENV_FILE` definido):
 
 ```sh
 # -p explícito: COMPOSE_PROJECT_NAME=m8-demo selecciona la app, no observabilidad.
-docker compose -p m8-observability -f observability/compose.yml stop lgtm
+docker compose -p m8-observability -f observability/compose.yml stop collector
 curl -fsS --max-time 5 -o /dev/null -w 'Salud HTTP %{http_code}\n' \
   http://127.0.0.1:3000/api/v1/health
 # Repetí también el QR o envío local. El backend debe seguir respondiendo.
 # El muestreador muestra un aviso acotado por ciclo y sigue ejecutándose.
-docker compose -p m8-observability -f observability/compose.yml up -d --wait --wait-timeout 120
+docker compose -p m8-observability -f observability/compose.yml up -d --wait
 ```
 
-Después de recuperar el stack, repetí el tráfico; no se garantiza recuperar la telemetría generada durante la caída. Para finalizar, detené el muestreador con `Ctrl+C` y usá `stop` sobre cada proyecto que levantaste. No elimines la red compartida si otro proyecto la usa.
+El histórico ya recibido queda en Cloud según la retención del stack. Después de recuperar el Collector, repetí el tráfico: su cola es acotada y en memoria, y no se garantiza recuperar lo generado durante la caída. Para finalizar, detené el muestreador con `Ctrl+C` y usá `stop` sobre cada proyecto que levantaste. No elimines la red compartida si otro proyecto la usa.

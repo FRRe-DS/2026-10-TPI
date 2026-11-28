@@ -1,9 +1,10 @@
-# Overlay opt-in para conectar únicamente el backend al stack local de observabilidad.
+# Overlay opt-in para conectar únicamente el backend al Collector local.
 services:
   backend:
     environment:
       OTEL_SDK_DISABLED: ${OTEL_SDK_DISABLED:-false}
-      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://m8-lgtm:4318}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://m8-otel-collector:4318}
+      OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
       OTEL_SERVICE_NAME: ${OTEL_SERVICE_NAME:-m8-backend}
     networks:
       - observability

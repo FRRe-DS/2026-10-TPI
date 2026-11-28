@@ -1,10 +1,15 @@
 import { Injectable } from '@nestjs/common';
-import { recordNotification, reportTelemetry, traceOperation } from '../../../../observability/telemetry';
+import {
+  recordNotification,
+  reportTelemetry,
+  traceOperation,
+} from '../../../../observability/telemetry';
 import { SendNotificationDto } from '../dto/send-notification.dto';
-import { NotificationLogRepositoryPort } from '../../domain/ports/notification-log.repository.port';
+import {
+  NotificationLogRecord,
+  NotificationLogRepositoryPort,
+} from '../../domain/ports/notification-log.repository.port';
 import { NotificationSenderPort } from '../../domain/ports/notification-sender.port';
-
-export type NotificationSource = 'direct' | 'rabbit' | 'manual';
 
 @Injectable()
 export class SendNotificationUseCase {
@@ -19,11 +24,12 @@ export class SendNotificationUseCase {
     dto: SendNotificationDto,
     eventId?: string,
     retryPending = false,
-    source: NotificationSource = 'direct',
+    deferRetriesToQueue = false,
+    manualRetry = false,
   ) {
     return traceOperation(
-      source === 'manual' ? 'notification.manual_retry' : 'notification.send',
-      () => this.send(dto, eventId, retryPending, source),
+      manualRetry ? 'notification.manual_retry' : 'notification.send',
+      () => this.send(dto, eventId, retryPending, deferRetriesToQueue, manualRetry),
     );
   }
 
@@ -31,26 +37,28 @@ export class SendNotificationUseCase {
     dto: SendNotificationDto,
     eventId: string | undefined,
     retryPending: boolean,
-    source: NotificationSource,
+    deferRetriesToQueue: boolean,
+    manualRetry: boolean,
   ) {
-    if (eventId && this.notificationLogRepository.findByEventId) {
-      const existing = await this.notificationLogRepository.findByEventId(eventId);
-      if (existing) {
-        if (existing.status === 'SENT') {
+    let existingLog: NotificationLogRecord | null = null;
+    if (eventId) {
+      existingLog = await this.notificationLogRepository.findByEventId(eventId);
+      if (existingLog) {
+        if (existingLog.status === 'SENT') {
           reportTelemetry('INFO', 'notification.duplicate.sent');
           return {
             success: true,
-            id: existing.id,
+            id: existingLog.id,
             status: 'SENT' as const,
             duplicate: true,
             retryable: false,
           };
         }
-        if (existing.status === 'PENDING' && !retryPending) {
-          reportTelemetry('INFO', 'notification.duplicate.pending');
+        if (existingLog.status === 'PENDING' && !retryPending) {
+          reportTelemetry('WARN', 'notification.duplicate.pending');
           return {
             success: false,
-            id: existing.id,
+            id: existingLog.id,
             status: 'PENDING' as const,
             duplicate: true,
             retryable: true,
@@ -59,28 +67,31 @@ export class SendNotificationUseCase {
       }
     }
 
-    let status: 'SENT' | 'FAILED' = 'SENT';
+    let status: 'SENT' | 'PENDING' | 'FAILED' = 'SENT';
     let errorMessage: string | null = null;
     let retryCount = 0;
+    const maxRetries = deferRetriesToQueue ? 0 : this.maxRetries;
 
     if (dto.channel === 'EMAIL') {
-      for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
+      for (let attempt = 0; attempt <= maxRetries; attempt++) {
         try {
-          await traceOperation('notification.smtp.send', () => this.sender.send({
-            channel: dto.channel as any,
-            recipient: dto.recipient,
-            subject: dto.subject,
-            content: dto.content,
-            ...(dto.attachments ? { attachments: dto.attachments } : {}),
-            ...(eventId ? { messageId: `<${eventId}@movilidadurbana.local>` } : {}),
-          }));
+          await traceOperation('notification.smtp.send', () =>
+            this.sender.send({
+              channel: dto.channel as any,
+              recipient: dto.recipient,
+              subject: dto.subject,
+              content: dto.content,
+              ...(dto.attachments ? { attachments: dto.attachments } : {}),
+              ...(eventId ? { messageId: `<${eventId}@movilidadurbana.local>` } : {}),
+            }),
+          );
           status = 'SENT';
           errorMessage = null;
           break;
         } catch (error) {
           errorMessage = error instanceof Error ? error.message : String(error);
-          status = 'FAILED';
-          if (attempt < this.maxRetries) {
+          status = deferRetriesToQueue ? 'PENDING' : 'FAILED';
+          if (attempt < maxRetries) {
             retryCount++;
             reportTelemetry('WARN', 'notification.smtp.retrying');
           }
@@ -91,30 +102,40 @@ export class SendNotificationUseCase {
       errorMessage = `No hay un proveedor configurado para el canal ${dto.channel}.`;
     }
 
-    const log = await this.notificationLogRepository.create({
-      eventId: eventId || null,
-      channel: dto.channel as any,
-      recipient: dto.recipient,
-      subject: dto.subject,
-      content: dto.content,
-      status,
-      retryCount,
-      lastError: errorMessage,
-      referenceId: dto.referenceId,
-      referenceType: dto.referenceType,
-    }).catch((error: unknown) => {
+    const previouslyFailed = existingLog?.status === 'FAILED';
+    let log: Pick<NotificationLogRecord, 'id'>;
+    try {
+      log = existingLog
+        ? await this.notificationLogRepository.update(existingLog.id, {
+            status,
+            retryCount: existingLog.retryCount + retryCount + 1,
+            lastError: errorMessage,
+          })
+        : await this.notificationLogRepository.create({
+            eventId: eventId || null,
+            channel: dto.channel as any,
+            recipient: dto.recipient,
+            subject: dto.subject,
+            content: dto.content,
+            status,
+            retryCount,
+            lastError: errorMessage,
+            referenceId: dto.referenceId,
+            referenceType: dto.referenceType,
+          });
+    } catch (error) {
       reportTelemetry('ERROR', 'notification.persistence.failed');
       throw error;
-    });
+    }
 
-    // Rabbit can retry a batch after it has already inserted FAILED under a unique eventId.
-    // Its eventual outcome has no durable terminal transition; count neither result for Rabbit.
-    // A manual reattempt also never enters these rates, even if it creates another row.
-    if (source === 'direct') {
+    // Count only the first finalized direct outcome, after persistence.
+    if (!deferRetriesToQueue && !manualRetry && !previouslyFailed && status !== 'PENDING') {
       recordNotification(status === 'SENT' ? 'accepted' : 'failed', retryCount > 0);
     }
     if (status === 'SENT') {
       reportTelemetry('INFO', 'notification.delivery.accepted');
+    } else if (status === 'PENDING') {
+      reportTelemetry('WARN', 'notification.delivery.pending');
     } else {
       reportTelemetry('ERROR', 'notification.delivery.failed');
     }
@@ -123,7 +144,7 @@ export class SendNotificationUseCase {
       success: status === 'SENT',
       id: log.id,
       status,
-      ...(eventId ? { retryable: status === 'FAILED' } : {}),
+      ...(eventId ? { retryable: status !== 'SENT' } : {}),
     };
   }
 }

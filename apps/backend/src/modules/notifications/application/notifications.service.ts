@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import {
@@ -9,11 +10,12 @@ import {
   NotificationChannelDto,
   SendNotificationDto,
 } from './dto/send-notification.dto';
-import { NotificationSource, SendNotificationUseCase } from './use-cases/send-notification.use-case';
+import { SendNotificationUseCase } from './use-cases/send-notification.use-case';
 import {
   NotificationLogRecord,
   NotificationLogRepositoryPort,
   NotificationStatus,
+  UpdateNotificationLog,
 } from '../domain/ports/notification-log.repository.port';
 
 const STATUS_FROM_SPANISH: Record<string, NotificationStatus> = {
@@ -61,6 +63,8 @@ export interface NotificationSendResult {
 
 @Injectable()
 export class NotificationsService {
+  private readonly logger = new Logger(NotificationsService.name);
+
   constructor(
     private readonly sendNotificationUseCase: SendNotificationUseCase,
     private readonly notificationLogRepository: NotificationLogRepositoryPort,
@@ -70,9 +74,44 @@ export class NotificationsService {
     dto: SendNotificationDto,
     eventId?: string,
     retryPending = false,
-    source: NotificationSource = 'direct',
+    deferRetriesToQueue = false,
+    manualRetry = false,
   ): Promise<NotificationSendResult> {
-    return this.sendNotificationUseCase.execute(dto, eventId, retryPending, source);
+    if (manualRetry) {
+      return this.sendNotificationUseCase.execute(
+        dto,
+        eventId,
+        retryPending,
+        deferRetriesToQueue,
+        manualRetry,
+      );
+    }
+    return this.sendNotificationUseCase.execute(
+      dto,
+      eventId,
+      retryPending,
+      deferRetriesToQueue,
+    );
+  }
+
+  async markFailed(eventId: string, reason: string): Promise<void> {
+    const log = await this.notificationLogRepository.findByEventId(eventId);
+    if (!log) {
+      this.logger.warn(
+        'No existe NotificationLog para el evento agotado; se conserva en la DLQ.',
+      );
+      return;
+    }
+    if (log.status !== 'PENDING') {
+      return;
+    }
+
+    const update: UpdateNotificationLog = {
+      status: 'FAILED',
+      retryCount: log.retryCount,
+      lastError: reason,
+    };
+    await this.notificationLogRepository.update(log.id, update);
   }
 
   async getLogs(recipient?: string, status?: string) {
@@ -236,7 +275,8 @@ export class NotificationsService {
       },
       log.eventId ?? undefined,
       true,
-      'manual',
+      false,
+      true,
     );
 
     return this.toUnifiedNotification({

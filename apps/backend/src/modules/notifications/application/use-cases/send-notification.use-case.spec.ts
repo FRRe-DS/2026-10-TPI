@@ -27,6 +27,8 @@ describe('SendNotificationUseCase', () => {
     sender = { send: jest.fn() } as jest.Mocked<NotificationSenderPort>;
     logRepository = {
       create: jest.fn().mockResolvedValue({ id: 'notification-1' }),
+      update: jest.fn().mockResolvedValue({ id: 'notification-1' }),
+      findByEventId: jest.fn().mockResolvedValue(null),
       findMany: jest.fn(),
     } as jest.Mocked<NotificationLogRepositoryPort>;
     useCase = new SendNotificationUseCase(sender, logRepository);
@@ -128,8 +130,8 @@ describe('SendNotificationUseCase', () => {
     expect(recordNotification).not.toHaveBeenCalled();
   });
 
-  it.each(['manual', 'rabbit'] as const)('traces %s sends but excludes them from the functional rates', async (source) => {
-    await expect(useCase.execute(dto, undefined, true, source)).resolves.toMatchObject({
+  it('traces Rabbit sends but excludes them from the functional rates', async () => {
+    await expect(useCase.execute(dto, undefined, true, true)).resolves.toMatchObject({
       id: 'notification-1', status: 'SENT',
     });
 
@@ -138,15 +140,106 @@ describe('SendNotificationUseCase', () => {
     expect(reportTelemetry).toHaveBeenCalledWith('INFO', 'notification.delivery.accepted');
   });
 
-  it('preserves a failed duplicate insert without counting the unpersisted SMTP acceptance', async () => {
-    const uniqueConflict = Object.assign(new Error('unique constraint'), { code: 'P2002' });
-    logRepository.findByEventId = jest.fn().mockResolvedValue({ id: 'existing', status: 'FAILED' });
-    logRepository.create.mockRejectedValueOnce(uniqueConflict);
+  it('traces a standalone manual retry without counting a direct completion', async () => {
+    sender.send.mockRejectedValueOnce(new Error('SMTP no disponible'));
 
-    await expect(useCase.execute(dto, 'evt-duplicate')).rejects.toBe(uniqueConflict);
+    await expect(useCase.execute(dto, undefined, true, false, true)).resolves.toEqual({
+      success: true,
+      id: 'notification-1',
+      status: 'SENT',
+    });
+
+    expect(sender.send).toHaveBeenCalledTimes(2);
+    expect(logRepository.create).toHaveBeenCalledTimes(1);
+    expect(traceOperation).toHaveBeenCalledWith('notification.manual_retry', expect.any(Function));
+    expect(recordNotification).not.toHaveBeenCalled();
+  });
+
+  it('updates a previously finalized event without counting another completion', async () => {
+    logRepository.findByEventId.mockResolvedValue({
+      ...dto,
+      id: 'existing',
+      eventId: 'evt-duplicate',
+      status: 'FAILED',
+      retryCount: 2,
+      lastError: 'SMTP no disponible',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    await expect(useCase.execute(dto, 'evt-duplicate')).resolves.toMatchObject({ status: 'SENT' });
+
+    expect(sender.send).toHaveBeenCalledTimes(1);
+    expect(logRepository.create).not.toHaveBeenCalled();
+    expect(logRepository.update).toHaveBeenCalledWith('existing', {
+      status: 'SENT', retryCount: 3, lastError: null,
+    });
+    expect(recordNotification).not.toHaveBeenCalled();
+  });
+
+  it('does not count an SMTP acceptance when persistence fails', async () => {
+    const failure = new Error('private persistence error');
+    logRepository.create.mockRejectedValueOnce(failure);
+
+    await expect(useCase.execute(dto)).rejects.toBe(failure);
+
+    expect(recordNotification).not.toHaveBeenCalled();
+    expect(reportTelemetry).toHaveBeenCalledWith('ERROR', 'notification.persistence.failed');
+    expect(JSON.stringify(jest.mocked(reportTelemetry).mock.calls)).not.toContain('private');
+  });
+
+  it('uses the queue retry schedule instead of retrying SMTP immediately', async () => {
+    sender.send.mockRejectedValue(new Error('SMTP no disponible'));
+
+    const result = await useCase.execute(dto, 'event-1', false, true);
 
     expect(sender.send).toHaveBeenCalledTimes(1);
     expect(recordNotification).not.toHaveBeenCalled();
-    expect(reportTelemetry).toHaveBeenCalledWith('ERROR', 'notification.persistence.failed');
+    expect(reportTelemetry).toHaveBeenCalledWith('WARN', 'notification.delivery.pending');
+    expect(logRepository.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventId: 'event-1',
+        status: 'PENDING',
+        retryCount: 0,
+        lastError: 'SMTP no disponible',
+      }),
+    );
+    expect(result).toEqual({
+      success: false,
+      id: 'notification-1',
+      status: 'PENDING',
+      retryable: true,
+    });
+  });
+
+  it('updates the existing event log when a queued email retry fails', async () => {
+    const existingLog = {
+      id: 'notification-1',
+      eventId: 'event-1',
+      ...dto,
+      status: 'PENDING' as const,
+      retryCount: 1,
+      lastError: 'SMTP no disponible',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    logRepository.findByEventId.mockResolvedValue(existingLog);
+    sender.send.mockRejectedValue(new Error('SMTP sigue sin responder'));
+
+    const result = await useCase.execute(dto, 'event-1', true, true);
+
+    expect(sender.send).toHaveBeenCalledTimes(1);
+    expect(logRepository.create).not.toHaveBeenCalled();
+    expect(logRepository.update).toHaveBeenCalledWith('notification-1', {
+      status: 'PENDING',
+      retryCount: 2,
+      lastError: 'SMTP sigue sin responder',
+    });
+    expect(result).toEqual({
+      success: false,
+      id: 'notification-1',
+      status: 'PENDING',
+      retryable: true,
+    });
   });
 });

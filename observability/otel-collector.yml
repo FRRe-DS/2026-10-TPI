@@ -17,9 +17,10 @@ processors:
     send_batch_max_size: 1024
 
 exporters:
-  otlphttp/grafana_cloud:
-    endpoint: http://grafana-egress:8080/otlp
+  otlp_http/grafana_cloud:
     encoding: proto
+    tls:
+      insecure: false
     sending_queue:
       queue_size: 64
       num_consumers: 2
@@ -32,12 +33,12 @@ service:
     metrics:
       receivers: [otlp]
       processors: [memory_limiter, batch]
-      exporters: [otlphttp/grafana_cloud]
+      exporters: [otlp_http/grafana_cloud]
     traces:
       receivers: [otlp]
       processors: [memory_limiter, batch]
-      exporters: [otlphttp/grafana_cloud]
+      exporters: [otlp_http/grafana_cloud]
     logs:
       receivers: [otlp]
       processors: [memory_limiter, batch]
-      exporters: [otlphttp/grafana_cloud]
+      exporters: [otlp_http/grafana_cloud]

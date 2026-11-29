@@ -1,14 +1,14 @@
 # Observabilidad de M8 con Grafana Cloud
 
-La observabilidad es opcional y se ejecuta por separado. El backend y el muestreador del host envían OTLP/HTTP a un **OpenTelemetry Collector local**. El Collector pasa métricas, trazas y logs a un proxy Nginx en una red interna; solo el proxy tiene las credenciales y envía las señales a Grafana Cloud por **HTTPS con verificación de certificado**, sin seguir redirecciones. Usá un entorno de desarrollo aislado y solo datos sintéticos: las señales salen del equipo y se almacenan en el stack Cloud.
+La observabilidad es opcional. El backend y el muestreador envían OTLP al **OpenTelemetry Collector local**, que exporta métricas, trazas y logs directamente a Grafana Cloud por **HTTPS con verificación de certificado**. Solo el Collector recibe las credenciales. Usá datos sintéticos para las pruebas: las señales salen del equipo.
 
 ## 1. Inicio
 
 Requisitos: Docker Engine **28.0 o posterior** (también si usás Docker Desktop) para el aislamiento del puerto en loopback, Docker Compose v2, acceso a un stack de Grafana Cloud y Python 3.8+ en el host para las estadísticas.
 
-### Configurar las credenciales del proxy
+### Configurar las credenciales del Collector
 
-En Grafana Cloud, abrí la configuración de ingesta **OpenTelemetry (OTLP)** del stack. Creá un token de una política de acceso limitada a **ese stack** y a los permisos `metrics:write`, `traces:write` y `logs:write`. Guardá la configuración en un archivo no versionado, idealmente **fuera del repositorio**, dentro de un directorio privado con permisos `0700`. El archivo necesita permiso de lectura para el usuario del proxy (UID 101); podés usar `0444` siempre dentro del directorio `0700`:
+Desde la configuración OpenTelemetry de Grafana Cloud, creá un token limitado a ese stack con permisos `metrics:write`, `traces:write` y `logs:write`. Guardá el bloque en un archivo no versionado con permisos `0600`, legible para quien ejecuta Docker Compose. No hace falta una ACL para el UID del contenedor.
 
 Pegá el bloque de **OpenTelemetry** de Grafana en el archivo privado. Usá `m8-backend` como nombre de servicio:
 
@@ -19,11 +19,11 @@ export OTEL_EXPORTER_OTLP_PROTOCOL="http/protobuf"
 export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Basic%20<valor-de-Grafana>"
 ```
 
-Copiá el endpoint y el header completos tal como los da tu stack. El proxy lee el archivo como texto, no lo ejecuta. Usa las tres variables `OTEL_EXPORTER_OTLP_*`; el nombre efectivo de servicio lo configura el backend, cuyo valor predeterminado es `m8-backend`. Si querés otro nombre, definí `OTEL_SERVICE_NAME` en el `.env` de la raíz y cambiá el filtro del dashboard.
+Copiá el endpoint y el encabezado del stack sin cambios, con una asignación `CLAVE=valor` por variable. El nombre efectivo de servicio lo configura el backend; el predeterminado es `m8-backend`.
 
-Por defecto, Compose busca `observability/.env.grafana`. Git y el build de Docker excluyen ese archivo. Asegurate de que el usuario del proxy (UID 101) pueda leerlo sin darle permiso de lectura a todos. En Linux, podés otorgarle lectura con una ACL (`setfacl -m u:101:r observability/.env.grafana`). Si lo guardás en otro lugar, definí `M8_GRAFANA_ENV_FILE` con la ruta absoluta. No pongas las credenciales en el `.env` de la raíz ni uses `source` o `--env-file`: Compose monta el archivo de solo lectura únicamente en `grafana-egress`.
+Por defecto, Compose lee `observability/.env.grafana` **solo para el Collector**. Si usás otro archivo, definí `M8_GRAFANA_ENV_FILE` con la ruta absoluta. No pongas credenciales en el `.env` de la app ni ejecutes `source`. El formato anterior (`GRAFANA_CLOUD_OTLP_HOST`, `GRAFANA_CLOUD_INSTANCE_ID`, `GRAFANA_CLOUD_API_TOKEN`) sigue disponible; no lo mezcles con el bloque OTLP.
 
-El formato anterior (`GRAFANA_CLOUD_OTLP_HOST`, `GRAFANA_CLOUD_INSTANCE_ID`, `GRAFANA_CLOUD_API_TOKEN`) sigue disponible, pero no lo mezcles con el bloque OTLP. Quien controla el daemon puede acceder al archivo: usá un motor local de confianza y revocá el token si queda expuesto.
+Usá el endpoint HTTPS oficial de tu stack. El exportador HTTP estándar no conserva el bloqueo de redirecciones del proxy anterior. Quien controla el daemon puede ver las credenciales; no compartas la salida de `docker inspect` ni de `docker compose config` con valores reales.
 
 Desde la raíz del repositorio:
 
@@ -32,15 +32,15 @@ Desde la raíz del repositorio:
 docker network ls --filter name='^m8-observability$' --format '{{.Name}}' | grep -qx m8-observability \
   || docker network create m8-observability
 
-# Si usás observability/.env.grafana, no hace falta exportar nada.
-docker compose -p m8-observability -f observability/compose.yml up -d --wait
+# Con el archivo predeterminado no hace falta exportar nada.
+docker compose -p m8-observability -f observability/compose.yml up -d --build --remove-orphans --wait
 ```
 
 El Collector publica OTLP/gRPC en `127.0.0.1:4317` y OTLP/HTTP en `127.0.0.1:4318`, como el Compose del Grupo 7. Los puertos del host se pueden cambiar con `M8_OBS_OTLP_GRPC_PORT` y `M8_OBS_OTLP_HTTP_PORT`; el override anterior `M8_OTLP_HTTP_PORT` sigue funcionando si no definís `M8_OBS_OTLP_HTTP_PORT`. El overlay del backend sigue usando el puerto HTTP interno 4318.
 
 Si migrás desde LGTM o corrés también el stack del Grupo 7, verificá que los puertos y la red no estén ocupados por otro stack antes de iniciar este. El Collector no monta el socket Docker ni sirve una UI local. La ingesta local no requiere autenticación; los pares de la red Docker compartida pueden acceder al receptor, así que conectá solo servicios de confianza.
 
-El proxy `grafana-egress` (`nginx:1.30.0-alpine`) no publica puertos ni se conecta a la red de la app. Solo comparte con el Collector un puente interno dedicado y tiene otro puente para llegar a Cloud. Acepta únicamente `POST` en las rutas OTLP de métricas, trazas y logs. Valida las variables del archivo al arrancar sin mostrar sus valores. `--wait` comprueba que ambos contenedores están en ejecución, no que Cloud recibió datos; verificalo desde Explore luego de emitir señales.
+`--remove-orphans` retira el contenedor del proxy anterior del proyecto dedicado `m8-observability`. `--wait` confirma el arranque del Collector, no la ingesta en Grafana Cloud. Verificá la llegada de las señales en Explore después de generar tráfico.
 
 ### Importar el dashboard
 

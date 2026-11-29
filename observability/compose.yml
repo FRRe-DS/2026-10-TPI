@@ -2,8 +2,7 @@ name: m8-observability
 
 services:
   collector:
-    image: docker.io/otel/opentelemetry-collector-contrib:0.148.0
-    command: [--config=/etc/otelcol-contrib/config.yaml]
+    build: .
     init: true
     restart: unless-stopped
     read_only: true
@@ -11,48 +10,16 @@ services:
       - no-new-privileges:true
     cap_drop: [ALL]
     mem_limit: 192m
+    env_file:
+      - ${M8_GRAFANA_ENV_FILE:-./.env.grafana}
     ports:
       - '127.0.0.1:${M8_OBS_OTLP_GRPC_PORT:-4317}:4317'
       - '127.0.0.1:${M8_OBS_OTLP_HTTP_PORT:-${M8_OTLP_HTTP_PORT:-4318}}:4318'
-    volumes:
-      - './otel-collector.yml:/etc/otelcol-contrib/config.yaml:ro,z'
     networks:
       observability:
         aliases: [m8-otel-collector]
-      grafana_ingest: {}
-
-  grafana-egress:
-    image: docker.io/library/nginx:1.30.0-alpine
-    entrypoint: [/bin/sh, /etc/m8/grafana-egress.sh]
-    init: true
-    restart: unless-stopped
-    user: '101:101'
-    read_only: true
-    security_opt:
-      - no-new-privileges:true
-    cap_drop: [ALL]
-    volumes:
-      - './grafana-egress.sh:/etc/m8/grafana-egress.sh:ro,z'
-      - './grafana-egress.conf.template:/etc/m8/grafana-egress.conf.template:ro,z'
-      - type: bind
-        source: ${M8_GRAFANA_ENV_FILE:-./.env.grafana}
-        target: /run/m8/grafana-cloud.vars
-        read_only: true
-        bind:
-          create_host_path: false
-          selinux: z
-    tmpfs:
-      - /tmp:rw,noexec,nosuid,nodev,mode=0700,uid=101,gid=101,size=64m
-    networks:
-      - grafana_ingest
-      - grafana_outbound
 
 networks:
-  grafana_ingest:
-    driver: bridge
-    internal: true
-  grafana_outbound:
-    driver: bridge
   observability:
     external: true
     name: m8-observability

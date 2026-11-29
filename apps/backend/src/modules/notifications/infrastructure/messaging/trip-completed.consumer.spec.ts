@@ -14,6 +14,7 @@ describe('TripCompletedConsumer', () => {
     'RABBITMQ_FAILED_QUEUE',
     'RABBITMQ_FAILED_ROUTING_KEY',
     'RABBITMQ_TRIP_COMPLETED_ROUTING_KEY',
+    'RABBITMQ_RESERVATION_ROUTING_KEYS',
   ];
   const tripCompletedEvent = {
     eventId: 'evt-trip-1',
@@ -1084,4 +1085,281 @@ describe('TripCompletedConsumer', () => {
     );
     await unifiedConsumer.onModuleDestroy();
   });
+
+  it('supports wildcard reservation.* routing keys without redundant individual bindings', async () => {
+    process.env.RABBITMQ_RESERVATION_ROUTING_KEYS = 'reservation.*';
+    await consumer.onModuleInit();
+
+    expect(bindQueue).toHaveBeenCalledWith(
+      'notifications',
+      'mobility.events',
+      'reservation.*',
+    );
+    expect(bindQueue).not.toHaveBeenCalledWith(
+      'notifications',
+      'mobility.events',
+      'reservation.created',
+    );
+    expect(assertQueue).toHaveBeenCalledWith(
+      'notifications.retry.reservation._',
+      expect.objectContaining({
+        durable: true,
+        arguments: {
+          'x-message-ttl': 30000,
+          'x-dead-letter-exchange': 'mobility.events',
+        },
+      }),
+    );
+  });
+
+  it('processes all 7 reservation event types through unified handleCoordinatedEvent', async () => {
+    await consumer.onModuleInit();
+
+    const reservationTestCases = [
+      {
+        eventType: 'reservation.created',
+        expectedSubject: 'Reserva creada: res-created-1',
+        extraData: { origin: 'A', destination: 'B', scheduledPickupTime: '2026-10-25T10:00:00Z', vehicleType: 'AUTO', estimatedFare: 2500, currency: 'ARS' },
+      },
+      {
+        eventType: 'reservation.modified',
+        expectedSubject: 'Reserva modificada: res-mod-1',
+        extraData: { reason: 'Cambio de horario solicitado por pasajero' },
+      },
+      {
+        eventType: 'reservation.confirmed',
+        expectedSubject: 'Reserva confirmada: res-conf-1',
+        extraData: { origin: 'C', destination: 'D', scheduledPickupTime: '2026-10-25T12:00:00Z' },
+      },
+      {
+        eventType: 'reservation.reminder',
+        expectedSubject: 'Recordatorio de reserva: res-rem-1',
+        extraData: { scheduledPickupTime: '2026-10-25T14:00:00Z', minutesUntilPickup: 15 },
+      },
+      {
+        eventType: 'reservation.activated',
+        expectedSubject: 'Reserva activada: res-act-1',
+        extraData: { reason: 'Viaje enviado a despacho para asignación' },
+      },
+      {
+        eventType: 'reservation.cancelled',
+        expectedSubject: 'Reserva cancelada: res-canc-1',
+        extraData: { reason: 'Cancelada por el usuario', cancelledBy: 'PASSENGER' },
+      },
+      {
+        eventType: 'reservation.expired',
+        expectedSubject: 'Reserva vencida: res-exp-1',
+        extraData: { reason: 'Sin conductor disponible en la zona' },
+      },
+    ];
+
+    for (const tc of reservationTestCases) {
+      send.mockClear();
+      ack.mockClear();
+      const eventId = `evt-${tc.eventType}`;
+      const reservationId = tc.expectedSubject.split(': ')[1];
+      const message = makeMessage({
+        eventId,
+        eventType: tc.eventType,
+        timestamp: '2026-10-22T14:00:00Z',
+        version: '1.0',
+        data: {
+          reservationId,
+          passengerId: 'usr-p1',
+          passengerEmail: 'pasajero@example.com',
+          ...tc.extraData,
+        },
+      });
+
+      messageHandler(message);
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          channel: 'EMAIL',
+          recipient: 'pasajero@example.com',
+          subject: tc.expectedSubject,
+          referenceId: reservationId,
+          referenceType: 'RESERVATION',
+        }),
+        eventId,
+        false,
+        true,
+      );
+      expect(ack).toHaveBeenCalledWith(message);
+    }
+  });
+
+  it('processes direct EventoEntrada for reservations received via RabbitMQ', async () => {
+    await consumer.onModuleInit();
+    const directEvent = {
+      eventoId: 'evt-direct-res-1',
+      tipo: 'RESERVA_ACTIVADA',
+      origen: 'M9',
+      ocurridoEn: '2026-10-22T14:00:00Z',
+      reservaId: 'res-direct-999',
+      destinatarios: [
+        {
+          usuarioId: 'usr-direct-9',
+          rol: 'CLIENTE',
+          email: 'direct@example.com',
+          canalesPreferidos: ['EMAIL'],
+        },
+      ],
+      detalle: {
+        origen: 'Av. Corrientes 1234',
+        destino: 'Aeropuerto Jorge Newbery',
+        motivo: 'Reserva despachada para búsqueda de conductor',
+      },
+    };
+
+    const message = makeMessage(directEvent);
+    messageHandler(message);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        channel: 'EMAIL',
+        recipient: 'direct@example.com',
+        subject: 'Reserva activada: res-direct-999',
+        referenceId: 'res-direct-999',
+        referenceType: 'RESERVATION',
+        content: expect.stringContaining('Av. Corrientes 1234'),
+      }),
+      'evt-direct-res-1',
+      false,
+      true,
+    );
+    expect(ack).toHaveBeenCalledWith(message);
+  });
+
+  it('deduplicates events when the same eventId is delivered a second time and acks cleanly', async () => {
+    await consumer.onModuleInit();
+    const event = {
+      eventId: 'evt-res-dedup-1',
+      eventType: 'reservation.created',
+      timestamp: '2026-10-22T14:00:00Z',
+      version: '1.0',
+      data: {
+        reservationId: 'res-dedup-1',
+        passengerEmail: 'dedup@example.com',
+      },
+    };
+
+    // First delivery
+    send.mockResolvedValueOnce({
+      success: true,
+      id: 'notif-1',
+      status: 'SENT',
+    });
+    const msg1 = makeMessage(event);
+    messageHandler(msg1);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(ack).toHaveBeenCalledWith(msg1);
+
+    // Second delivery: notificationsService returns duplicate: true
+    send.mockResolvedValueOnce({
+      success: true,
+      id: 'notif-1',
+      status: 'SENT',
+      duplicate: true,
+    });
+    const msg2 = makeMessage(event);
+    messageHandler(msg2);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(ack).toHaveBeenCalledWith(msg2);
+  });
+
+  it('routes transient failures of wildcard reservation events to the wildcard retry queue', async () => {
+    process.env.RABBITMQ_RESERVATION_ROUTING_KEYS = 'reservation.*';
+    send.mockResolvedValue({
+      success: false,
+      id: 'notif-fail',
+      status: 'FAILED',
+      retryable: true,
+    });
+    await consumer.onModuleInit();
+
+    const message = {
+      ...makeMessage({
+        eventId: 'evt-wildcard-fail-1',
+        eventType: 'reservation.confirmed',
+        timestamp: '2026-10-22T14:00:00Z',
+        version: '1.0',
+        data: {
+          reservationId: 'res-fail-1',
+          passengerEmail: 'retry@example.com',
+        },
+      }),
+      fields: { routingKey: 'reservation.confirmed' },
+      properties: { headers: {} },
+    } as unknown as ConsumeMessage;
+
+    messageHandler(message);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(sendToQueue).toHaveBeenCalledWith(
+      'notifications.retry.reservation._',
+      message.content,
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          'x-notification-retry-count': 1,
+        }),
+      }),
+    );
+    expect(ack).toHaveBeenCalledWith(message);
+  });
+
+  it('rejects malformed reservation messages directly to the DLQ without endless retries', async () => {
+    await consumer.onModuleInit();
+
+    const malformedCases = [
+      // Missing reservationId
+      {
+        eventId: 'evt-bad-1',
+        eventType: 'reservation.created',
+        timestamp: '2026-10-22T14:00:00Z',
+        version: '1.0',
+        data: { passengerEmail: 'ok@example.com' },
+      },
+      // Invalid email
+      {
+        eventId: 'evt-bad-2',
+        eventType: 'reservation.created',
+        timestamp: '2026-10-22T14:00:00Z',
+        version: '1.0',
+        data: { reservationId: 'res-1', passengerEmail: 'not-an-email' },
+      },
+      // Missing version / timestamp
+      {
+        eventId: 'evt-bad-3',
+        eventType: 'reservation.confirmed',
+        data: { reservationId: 'res-1', passengerEmail: 'ok@example.com' },
+      },
+    ];
+
+    for (const badPayload of malformedCases) {
+      publish.mockClear();
+      ack.mockClear();
+      const msg = makeMessage(badPayload);
+      messageHandler(msg);
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(publish).toHaveBeenCalledWith(
+        'notifications.dlx',
+        'notifications.failed',
+        msg.content,
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            'x-failure-reason': expect.stringContaining('contrato'),
+          }),
+        }),
+      );
+      expect(ack).toHaveBeenCalledWith(msg);
+      expect(send).not.toHaveBeenCalled();
+    }
+  });
+
 });

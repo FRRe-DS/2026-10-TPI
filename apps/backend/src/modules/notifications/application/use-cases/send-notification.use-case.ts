@@ -10,6 +10,7 @@ import { NotificationSenderPort } from '../../domain/ports/notification-sender.p
 export class SendNotificationUseCase {
   private readonly logger = new Logger(SendNotificationUseCase.name);
   private readonly maxRetries = 3;
+  private readonly inFlight = new Map<string, Promise<any>>();
 
   constructor(
     private readonly sender: NotificationSenderPort,
@@ -17,6 +18,45 @@ export class SendNotificationUseCase {
   ) {}
 
   async execute(
+    dto: SendNotificationDto,
+    eventId?: string,
+    retryPending = false,
+    deferRetriesToQueue = false,
+  ) {
+    if (eventId) {
+      const active = this.inFlight.get(eventId);
+      if (active) {
+        try {
+          const inFlightResult = await active;
+          if (inFlightResult?.success) {
+            return {
+              ...inFlightResult,
+              duplicate: true,
+            };
+          }
+        } catch {
+          // Si la promesa en vuelo falló, permitimos continuar con el intento actual
+        }
+      }
+
+      const executionPromise = this.performExecute(
+        dto,
+        eventId,
+        retryPending,
+        deferRetriesToQueue,
+      );
+      this.inFlight.set(eventId, executionPromise);
+      try {
+        return await executionPromise;
+      } finally {
+        this.inFlight.delete(eventId);
+      }
+    }
+
+    return this.performExecute(dto, eventId, retryPending, deferRetriesToQueue);
+  }
+
+  private async performExecute(
     dto: SendNotificationDto,
     eventId?: string,
     retryPending = false,
@@ -88,24 +128,42 @@ export class SendNotificationUseCase {
       this.logger.warn(errorMessage);
     }
 
-    const log = existingLog
-      ? await this.notificationLogRepository.update(existingLog.id, {
-          status,
-          retryCount: existingLog.retryCount + retryCount + 1,
-          lastError: errorMessage,
-        })
-      : await this.notificationLogRepository.create({
-          eventId: eventId || null,
-          channel: dto.channel as any,
-          recipient: dto.recipient,
-          subject: dto.subject,
-          content: dto.content,
-          status,
-          retryCount,
-          lastError: errorMessage,
-          referenceId: dto.referenceId,
-          referenceType: dto.referenceType,
-        });
+    let log: Pick<NotificationLogRecord, 'id'>;
+    try {
+      log = existingLog
+        ? await this.notificationLogRepository.update(existingLog.id, {
+            status,
+            retryCount: existingLog.retryCount + retryCount + 1,
+            lastError: errorMessage,
+          })
+        : await this.notificationLogRepository.create({
+            eventId: eventId || null,
+            channel: dto.channel as any,
+            recipient: dto.recipient,
+            subject: dto.subject,
+            content: dto.content,
+            status,
+            retryCount,
+            lastError: errorMessage,
+            referenceId: dto.referenceId,
+            referenceType: dto.referenceType,
+          });
+    } catch (error: any) {
+      // Manejo de condición de carrera si dos procesos intentan insertar el mismo eventId en PostgreSQL (P2002)
+      if (eventId && (error?.code === 'P2002' || String(error?.message).includes('unique'))) {
+        const fresh = await this.notificationLogRepository.findByEventId(eventId);
+        if (fresh) {
+          return {
+            success: fresh.status === 'SENT',
+            id: fresh.id,
+            status: fresh.status,
+            duplicate: true,
+            retryable: fresh.status !== 'SENT',
+          };
+        }
+      }
+      throw error;
+    }
 
     return {
       success: status === 'SENT',

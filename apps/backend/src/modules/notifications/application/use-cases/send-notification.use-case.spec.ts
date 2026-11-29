@@ -130,4 +130,50 @@ describe('SendNotificationUseCase', () => {
       retryable: true,
     });
   });
+
+  it('evita envíos duplicados cuando dos solicitudes con el mismo eventId se ejecutan concurrentemente', async () => {
+    let resolveSend: () => void = () => {};
+    const sendPromise = new Promise<void>((resolve) => {
+      resolveSend = resolve;
+    });
+    sender.send.mockImplementation(() => sendPromise);
+
+    const call1 = useCase.execute(dto, 'event-concurrent-1');
+    // Permitir que el primer tick de findByEventId avance
+    await new Promise((resolve) => setImmediate(resolve));
+    const call2 = useCase.execute(dto, 'event-concurrent-1');
+
+    resolveSend();
+    const [res1, res2] = await Promise.all([call1, call2]);
+
+    expect(sender.send).toHaveBeenCalledTimes(1);
+    expect(res1.success).toBe(true);
+    expect(res2.success).toBe(true);
+    expect([res1.duplicate, res2.duplicate]).toContain(true);
+  });
+
+  it('retorna duplicado de inmediato sin llamar al emisor si el evento ya fue enviado', async () => {
+    const existingLog = {
+      id: 'notification-already-sent',
+      eventId: 'event-sent-1',
+      ...dto,
+      status: 'SENT' as const,
+      retryCount: 0,
+      lastError: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    logRepository.findByEventId.mockResolvedValue(existingLog);
+
+    const result = await useCase.execute(dto, 'event-sent-1');
+
+    expect(sender.send).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      success: true,
+      id: 'notification-already-sent',
+      status: 'SENT',
+      duplicate: true,
+      retryable: false,
+    });
+  });
 });

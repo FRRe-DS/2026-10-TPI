@@ -66,16 +66,48 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
       process.env.RABBITMQ_FAILED_ROUTING_KEY || 'notifications.failed';
     const routingKey =
       process.env.RABBITMQ_TRIP_COMPLETED_ROUTING_KEY || 'trip.completed';
+
+    const defaultReservationKeys = [
+      'reservation.created',
+      'reservation.confirmed',
+      'reservation.reminder',
+      'reservation.modified',
+      'reservation.activated',
+      'reservation.cancelled',
+      'reservation.expired',
+    ];
+    const configuredReservationKeys = process.env.RABBITMQ_RESERVATION_ROUTING_KEYS
+      ? process.env.RABBITMQ_RESERVATION_ROUTING_KEYS.split(',')
+          .map((k) => k.trim())
+          .filter(Boolean)
+      : defaultReservationKeys;
+
+    // Control de bindings redundantes:
+    // Si se define un comodín como reservation.* o reservation.#,
+    // se omiten los bindings individuales de reservation.<subclave>.
+    const hasWildcard = configuredReservationKeys.some(
+      (k) =>
+        k === 'reservation.*' ||
+        k === 'reservation.#' ||
+        k === 'reservation.*.*',
+    );
+    const reservationKeys = hasWildcard
+      ? configuredReservationKeys.filter(
+          (k) =>
+            !k.startsWith('reservation.') ||
+            k.includes('*') ||
+            k.includes('#'),
+        )
+      : configuredReservationKeys;
+
     const routingKeys = Array.from(
       new Set([
         routingKey,
         'trip.assigned',
         'driver.arrived',
         'trip.cancelled',
-        'reservation.created',
-        'reservation.confirmed',
-        'reservation.reminder',
         'payment.captured',
+        ...reservationKeys,
       ]),
     );
     this.retryQueue = `${queue}.retry`;
@@ -102,13 +134,18 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
             ? this.retryQueue
             : `${queue}.retry.${key.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
         this.retryQueues.set(key, retryQueue);
+        const retryArgs: Record<string, unknown> = {
+          'x-message-ttl': this.retryDelayMs,
+          'x-dead-letter-exchange': exchange,
+        };
+        // Para patrones comodín no se fija x-dead-letter-routing-key,
+        // permitiendo a RabbitMQ reenviar el mensaje con su routing key original.
+        if (!key.includes('*') && !key.includes('#')) {
+          retryArgs['x-dead-letter-routing-key'] = key;
+        }
         await this.channel.assertQueue(retryQueue, {
           durable: true,
-          arguments: {
-            'x-message-ttl': this.retryDelayMs,
-            'x-dead-letter-exchange': exchange,
-            'x-dead-letter-routing-key': key,
-          },
+          arguments: retryArgs,
         });
       }
       await this.channel.assertQueue(this.failedQueue, { durable: true });
@@ -267,162 +304,255 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
       return null;
     }
 
-    switch (event.eventType) {
-      case 'trip.completed': {
-        const tripId = this.getString(data.tripId);
-        const passengerId = this.getString(data.passengerId);
-        const passengerEmail = this.getString(data.passengerEmail);
-        const origin = this.getString(data.origin);
-        const destination = this.getString(data.destination);
-        const currency = this.getString(data.currency);
-        if (
-          !tripId ||
-          !passengerId ||
-          !passengerEmail ||
-          !isEmail(passengerEmail) ||
-          !this.getString(data.driverId) ||
-          !origin ||
-          !destination ||
-          !this.getString(data.completedAt) ||
-          !currency ||
-          !/^[A-Z]{3}$/.test(currency) ||
-          typeof data.totalFare !== 'number' ||
-          !Number.isFinite(data.totalFare) ||
-          data.totalFare < 0
-        ) {
-          return null;
-        }
-        return {
-          eventoId: eventId,
-          tipo: 'VIAJE_FINALIZADO',
-          origen: 'M6',
-          ocurridoEn: occurredAt,
-          viajeId: tripId,
-          destinatarios: [
-            {
-              usuarioId: passengerId,
-              rol: 'CLIENTE',
-              email: passengerEmail,
-              canalesPreferidos: ['EMAIL'],
-            },
-          ],
-          detalle: {
-            origen: origin,
-            destino: destination,
-            importe: { monto: data.totalFare, moneda: currency },
-          },
-        };
+    const eventTypeLower = (event.eventType as string).toLowerCase();
+
+    if (
+      eventTypeLower === 'trip.completed' ||
+      eventTypeLower === 'viaje_finalizado'
+    ) {
+      const tripId = this.getString(data.tripId);
+      const passengerId = this.getString(data.passengerId);
+      const passengerEmail = this.getString(data.passengerEmail);
+      const origin = this.getString(data.origin);
+      const destination = this.getString(data.destination);
+      const currency = this.getString(data.currency);
+      if (
+        !tripId ||
+        !passengerId ||
+        !passengerEmail ||
+        !isEmail(passengerEmail) ||
+        !this.getString(data.driverId) ||
+        !origin ||
+        !destination ||
+        !this.getString(data.completedAt) ||
+        !currency ||
+        !/^[A-Z]{3}$/.test(currency) ||
+        typeof data.totalFare !== 'number' ||
+        !Number.isFinite(data.totalFare) ||
+        data.totalFare < 0
+      ) {
+        return null;
       }
-      case 'reservation.created': {
-        const reservationId = this.getString(data.reservationId);
-        const passengerId = this.getString(data.passengerId);
-        const passengerEmail = this.getString(data.passengerEmail);
-        const scheduledPickupTime = this.getString(data.scheduledPickupTime);
-        const origin = this.getString(data.origin);
-        const destination = this.getString(data.destination);
-        const currency = this.getString(data.currency);
-        if (
-          !reservationId ||
-          !passengerId ||
-          !passengerEmail ||
-          !isEmail(passengerEmail) ||
-          (data.scheduledPickupTime !== undefined && !scheduledPickupTime) ||
-          (data.origin !== undefined && !origin) ||
-          (data.destination !== undefined && !destination) ||
-          (data.vehicleType !== undefined &&
-            typeof data.vehicleType !== 'string') ||
-          (data.estimatedFare !== undefined &&
-            (typeof data.estimatedFare !== 'number' ||
-              !Number.isFinite(data.estimatedFare) ||
-              data.estimatedFare < 0)) ||
-          (data.currency !== undefined &&
-            (!currency || !/^[A-Z]{3}$/.test(currency)))
-        ) {
-          return null;
-        }
-        return {
-          eventoId: eventId,
-          tipo: 'RESERVA_CREADA',
-          origen: 'M9',
-          ocurridoEn: occurredAt,
-          reservaId: reservationId,
-          destinatarios: [
-            {
-              usuarioId: passengerId,
-              rol: 'CLIENTE',
-              email: passengerEmail,
-              canalesPreferidos: ['EMAIL'],
-            },
-          ],
-          detalle: {
-            ...(origin ? { origen: origin } : {}),
-            ...(destination ? { destino: destination } : {}),
-            ...(scheduledPickupTime
-              ? { fechaProgramada: scheduledPickupTime }
-              : {}),
-            ...(data.vehicleType === 'AUTO' || data.vehicleType === 'MOTO'
-              ? { tipoVehiculo: data.vehicleType }
-              : {}),
-            ...(typeof data.estimatedFare === 'number'
-              ? {
-                  importe: {
-                    monto: data.estimatedFare,
-                    moneda: currency ?? 'ARS',
-                  },
-                }
-              : {}),
+      return {
+        eventoId: eventId,
+        tipo: 'VIAJE_FINALIZADO',
+        origen: 'M6',
+        ocurridoEn: occurredAt,
+        viajeId: tripId,
+        destinatarios: [
+          {
+            usuarioId: passengerId,
+            rol: 'CLIENTE',
+            email: passengerEmail,
+            canalesPreferidos: ['EMAIL'],
           },
-        };
-      }
-      case 'payment.captured': {
-        const paymentId = this.getString(data.paymentId);
-        const userId = this.getString(data.userId);
-        const userEmail = this.getString(data.userEmail);
-        const currency = this.getString(data.currency);
-        const paymentMethod = this.getString(data.paymentMethod);
-        if (
-          !paymentId ||
-          !userId ||
-          !userEmail ||
-          !isEmail(userEmail) ||
-          !currency ||
-          !/^[A-Z]{3}$/.test(currency) ||
-          !paymentMethod ||
-          !this.getString(data.capturedAt) ||
-          typeof data.amount !== 'number' ||
-          !Number.isFinite(data.amount) ||
-          data.amount < 0 ||
-          (data.tripId !== undefined && !this.getString(data.tripId)) ||
-          (data.reservationId !== undefined &&
-            !this.getString(data.reservationId))
-        ) {
-          return null;
-        }
-        return {
-          eventoId: eventId,
-          tipo: 'PAGO_CAPTURADO',
-          origen: 'M7',
-          ocurridoEn: occurredAt,
-          ...(typeof data.tripId === 'string' ? { viajeId: data.tripId } : {}),
-          ...(typeof data.reservationId === 'string'
-            ? { reservaId: data.reservationId }
-            : {}),
-          pagoId: paymentId,
-          destinatarios: [
-            {
-              usuarioId: userId,
-              rol: 'CLIENTE',
-              email: userEmail,
-              canalesPreferidos: ['EMAIL'],
-            },
-          ],
-          detalle: {
-            motivo: `Método de pago: ${paymentMethod}`,
-            importe: { monto: data.amount, moneda: currency },
-          },
-        };
-      }
+        ],
+        detalle: {
+          origen: origin,
+          destino: destination,
+          importe: { monto: data.totalFare, moneda: currency },
+        },
+      };
     }
+
+    if (
+      eventTypeLower === 'payment.captured' ||
+      eventTypeLower === 'pago_capturado'
+    ) {
+      const paymentId = this.getString(data.paymentId);
+      const userId = this.getString(data.userId);
+      const userEmail = this.getString(data.userEmail);
+      const currency = this.getString(data.currency);
+      const paymentMethod = this.getString(data.paymentMethod);
+      if (
+        !paymentId ||
+        !userId ||
+        !userEmail ||
+        !isEmail(userEmail) ||
+        !currency ||
+        !/^[A-Z]{3}$/.test(currency) ||
+        !paymentMethod ||
+        !this.getString(data.capturedAt) ||
+        typeof data.amount !== 'number' ||
+        !Number.isFinite(data.amount) ||
+        data.amount < 0 ||
+        (data.tripId !== undefined && !this.getString(data.tripId)) ||
+        (data.reservationId !== undefined &&
+          !this.getString(data.reservationId))
+      ) {
+        return null;
+      }
+      return {
+        eventoId: eventId,
+        tipo: 'PAGO_CAPTURADO',
+        origen: 'M7',
+        ocurridoEn: occurredAt,
+        ...(typeof data.tripId === 'string' ? { viajeId: data.tripId } : {}),
+        ...(typeof data.reservationId === 'string'
+          ? { reservaId: data.reservationId }
+          : {}),
+        pagoId: paymentId,
+        destinatarios: [
+          {
+            usuarioId: userId,
+            rol: 'CLIENTE',
+            email: userEmail,
+            canalesPreferidos: ['EMAIL'],
+          },
+        ],
+        detalle: {
+          motivo: `Método de pago: ${paymentMethod}`,
+          importe: { monto: data.amount, moneda: currency },
+        },
+      };
+    }
+
+    // Eventos canónicos de reservas (M9)
+    let tipo: EventoEntrada['tipo'] | null = null;
+    if (
+      eventTypeLower === 'reservation.created' ||
+      eventTypeLower === 'reserva.creada' ||
+      eventTypeLower === 'reserva_creada'
+    ) {
+      tipo = 'RESERVA_CREADA';
+    } else if (
+      eventTypeLower === 'reservation.modified' ||
+      eventTypeLower === 'reservation.updated' ||
+      eventTypeLower === 'reserva.modificada' ||
+      eventTypeLower === 'reserva_modificada'
+    ) {
+      tipo = 'RESERVA_MODIFICADA';
+    } else if (
+      eventTypeLower === 'reservation.confirmed' ||
+      eventTypeLower === 'reserva.confirmada' ||
+      eventTypeLower === 'reserva_confirmada'
+    ) {
+      tipo = 'RESERVA_CONFIRMADA';
+    } else if (
+      eventTypeLower === 'reservation.reminder' ||
+      eventTypeLower === 'reserva.recordatorio' ||
+      eventTypeLower === 'reserva_recordatorio'
+    ) {
+      tipo = 'RESERVA_RECORDATORIO';
+    } else if (
+      eventTypeLower === 'reservation.activated' ||
+      eventTypeLower === 'reserva.activada' ||
+      eventTypeLower === 'reserva_activada'
+    ) {
+      tipo = 'RESERVA_ACTIVADA';
+    } else if (
+      eventTypeLower === 'reservation.cancelled' ||
+      eventTypeLower === 'reservation.canceled' ||
+      eventTypeLower === 'reserva.cancelada' ||
+      eventTypeLower === 'reserva_cancelada'
+    ) {
+      tipo = 'RESERVA_CANCELADA';
+    } else if (
+      eventTypeLower === 'reservation.expired' ||
+      eventTypeLower === 'reserva.vencida' ||
+      eventTypeLower === 'reserva_vencida'
+    ) {
+      tipo = 'RESERVA_VENCIDA';
+    }
+
+    if (!tipo) {
+      return null;
+    }
+
+    const reservationId = this.getString(data.reservationId);
+    const passengerEmail = this.getString(data.passengerEmail);
+    if (!reservationId || !passengerEmail || !isEmail(passengerEmail)) {
+      return null;
+    }
+    const passengerId =
+      this.getString(data.passengerId) ??
+      this.getString(data.userId) ??
+      passengerEmail;
+
+    const scheduledPickupTime = this.getString(data.scheduledPickupTime);
+    const origin = this.getString(data.origin);
+    const destination = this.getString(data.destination);
+    const currency = this.getString(data.currency);
+
+    if (
+      (data.scheduledPickupTime !== undefined && !scheduledPickupTime) ||
+      (data.origin !== undefined && !origin) ||
+      (data.destination !== undefined && !destination) ||
+      (data.vehicleType !== undefined &&
+        typeof data.vehicleType !== 'string') ||
+      (data.estimatedFare !== undefined &&
+        (typeof data.estimatedFare !== 'number' ||
+          !Number.isFinite(data.estimatedFare) ||
+          data.estimatedFare < 0)) ||
+      (data.currency !== undefined &&
+        (!currency || !/^[A-Z]{3}$/.test(currency))) ||
+      (data.minutesUntilPickup !== undefined &&
+        (typeof data.minutesUntilPickup !== 'number' ||
+          !Number.isFinite(data.minutesUntilPickup) ||
+          data.minutesUntilPickup < 0)) ||
+      (data.reason !== undefined && typeof data.reason !== 'string') ||
+      (data.cancelledBy !== undefined && typeof data.cancelledBy !== 'string')
+    ) {
+      return null;
+    }
+
+    let motivo: string | undefined;
+    if (
+      tipo === 'RESERVA_RECORDATORIO' &&
+      typeof data.minutesUntilPickup === 'number'
+    ) {
+      motivo = `Faltan ${data.minutesUntilPickup} minutos para la recogida`;
+    } else if (tipo === 'RESERVA_CANCELADA') {
+      const reasonStr = typeof data.reason === 'string' ? data.reason : '';
+      const byStr =
+        typeof data.cancelledBy === 'string' ? `por ${data.cancelledBy}` : '';
+      motivo = [
+        byStr ? `Cancelada ${byStr}` : 'Cancelada',
+        reasonStr ? `(${reasonStr})` : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+    } else if (typeof data.reason === 'string') {
+      motivo = data.reason;
+    }
+
+    const vehicleTypeMapped =
+      data.vehicleType === 'AUTO' || data.vehicleType === 'MOTO'
+        ? data.vehicleType
+        : undefined;
+
+    return {
+      eventoId: eventId,
+      tipo,
+      origen: 'M9',
+      ocurridoEn: occurredAt,
+      reservaId: reservationId,
+      destinatarios: [
+        {
+          usuarioId: passengerId,
+          rol: 'CLIENTE',
+          email: passengerEmail,
+          canalesPreferidos: ['EMAIL'],
+        },
+      ],
+      detalle: {
+        ...(origin ? { origen: origin } : {}),
+        ...(destination ? { destino: destination } : {}),
+        ...(scheduledPickupTime
+          ? { fechaProgramada: scheduledPickupTime }
+          : {}),
+        ...(vehicleTypeMapped ? { tipoVehiculo: vehicleTypeMapped } : {}),
+        ...(typeof data.estimatedFare === 'number'
+          ? {
+              importe: {
+                monto: data.estimatedFare,
+                moneda: currency ?? 'ARS',
+              },
+            }
+          : {}),
+        ...(motivo ? { motivo } : {}),
+      },
+    };
   }
 
   private getCanonicalNotification(value: unknown): {
@@ -457,7 +587,6 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
     }
 
     const tripId = this.getString(data.tripId);
-    const reservationId = this.getString(data.reservationId);
     let subject: string;
     let content: string;
     let referenceId: string;
@@ -533,49 +662,6 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
         referenceId = tripId;
         referenceType = 'TRIP';
         break;
-      case 'reservation.confirmed': {
-        const scheduledPickupTime = this.getString(data.scheduledPickupTime);
-        const origin = this.getString(data.origin);
-        const destination = this.getString(data.destination);
-        const vehicleType = this.getString(data.vehicleType);
-        if (
-          !reservationId ||
-          !scheduledPickupTime ||
-          !origin ||
-          !destination ||
-          !vehicleType ||
-          typeof data.estimatedFare !== 'number' ||
-          !Number.isFinite(data.estimatedFare)
-        ) {
-          return null;
-        }
-        subject = `Reserva confirmada: ${reservationId}`;
-        content = [
-          `Tu viaje programado para las ${scheduledPickupTime} desde ${origin}`,
-          `hasta ${destination} fue confirmado.`,
-          `Tipo de vehículo: ${vehicleType}.`,
-          `Tarifa estimada: ${data.estimatedFare}.`,
-        ].join(' ');
-        referenceId = reservationId;
-        referenceType = 'RESERVATION';
-        break;
-      }
-      case 'reservation.reminder': {
-        const scheduledPickupTime = this.getString(data.scheduledPickupTime);
-        if (
-          !reservationId ||
-          !scheduledPickupTime ||
-          typeof data.minutesUntilPickup !== 'number' ||
-          !Number.isFinite(data.minutesUntilPickup)
-        ) {
-          return null;
-        }
-        subject = `Recordatorio de reserva: ${reservationId}`;
-        content = `Te recordamos que el viaje de la reserva ${reservationId} está programado para las ${scheduledPickupTime}, dentro de ${data.minutesUntilPickup} minutos.`;
-        referenceId = reservationId;
-        referenceType = 'RESERVATION';
-        break;
-      }
       default:
         return null;
     }
@@ -596,13 +682,39 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
     return typeof value === 'object' && value !== null;
   }
 
-  private isMappedCanonicalEventType(
-    value: unknown,
-  ): value is 'trip.completed' | 'reservation.created' | 'payment.captured' {
+  private isMappedCanonicalEventType(value: unknown): boolean {
+    if (typeof value !== 'string') {
+      return false;
+    }
+    const v = value.toLowerCase();
     return (
-      value === 'trip.completed' ||
-      value === 'reservation.created' ||
-      value === 'payment.captured'
+      v === 'trip.completed' ||
+      v === 'viaje_finalizado' ||
+      v === 'payment.captured' ||
+      v === 'pago_capturado' ||
+      v === 'reservation.created' ||
+      v === 'reserva.creada' ||
+      v === 'reserva_creada' ||
+      v === 'reservation.modified' ||
+      v === 'reservation.updated' ||
+      v === 'reserva.modificada' ||
+      v === 'reserva_modificada' ||
+      v === 'reservation.confirmed' ||
+      v === 'reserva.confirmada' ||
+      v === 'reserva_confirmada' ||
+      v === 'reservation.reminder' ||
+      v === 'reserva.recordatorio' ||
+      v === 'reserva_recordatorio' ||
+      v === 'reservation.activated' ||
+      v === 'reserva.activada' ||
+      v === 'reserva_activada' ||
+      v === 'reservation.cancelled' ||
+      v === 'reservation.canceled' ||
+      v === 'reserva.cancelada' ||
+      v === 'reserva_cancelada' ||
+      v === 'reservation.expired' ||
+      v === 'reserva.vencida' ||
+      v === 'reserva_vencida'
     );
   }
 
@@ -645,7 +757,9 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
             (Array.isArray(destinatario.canalesPreferidos) &&
               destinatario.canalesPreferidos.every(
                 (channel) =>
-                  channel === 'EMAIL' || channel === 'SMS' || channel === 'PUSH',
+                  channel === 'EMAIL' ||
+                  channel === 'SMS' ||
+                  channel === 'PUSH',
               ))),
       ) &&
       (ev.detalle === undefined || this.isValidEventoDetalle(ev.detalle))
@@ -689,7 +803,8 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
     const dest =
       event.destinatarios.find((d) => d.rol?.toUpperCase() === 'CLIENTE') ??
       event.destinatarios[0];
-    const recipient = dest.email || `${dest.usuarioId}@notificaciones.m8.local`;
+    const recipient =
+      dest.email || `${dest.usuarioId}@notificaciones.m8.local`;
     const referenceId = event.viajeId ?? event.reservaId ?? event.pagoId;
     const referenceType = event.viajeId
       ? 'TRIP'
@@ -701,9 +816,22 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
         ? `Viaje finalizado: ${referenceId}`
         : event.tipo === 'RESERVA_CREADA'
           ? `Reserva creada: ${referenceId}`
-          : event.tipo === 'PAGO_CAPTURADO'
-            ? `Pago capturado: ${referenceId}`
-            : `Notificación de ${event.tipo} (${event.origen})`;
+          : event.tipo === 'RESERVA_CONFIRMADA'
+            ? `Reserva confirmada: ${referenceId}`
+            : event.tipo === 'RESERVA_RECORDATORIO'
+              ? `Recordatorio de reserva: ${referenceId}`
+              : event.tipo === 'RESERVA_MODIFICADA'
+                ? `Reserva modificada: ${referenceId}`
+                : event.tipo === 'RESERVA_ACTIVADA'
+                  ? `Reserva activada: ${referenceId}`
+                  : event.tipo === 'RESERVA_CANCELADA'
+                    ? `Reserva cancelada: ${referenceId}`
+                    : event.tipo === 'RESERVA_VENCIDA'
+                      ? `Reserva vencida: ${referenceId}`
+                      : event.tipo === 'PAGO_CAPTURADO'
+                        ? `Pago capturado: ${referenceId}`
+                        : `Notificación de ${event.tipo} (${event.origen})`;
+
     const contentParts = [
       `Hito ${event.tipo} informado por ${event.origen} para referencia ${referenceId}.`,
     ];
@@ -713,7 +841,9 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
       );
     }
     if (event.detalle?.fechaProgramada) {
-      contentParts.push(`Fecha programada: ${event.detalle.fechaProgramada}.`);
+      contentParts.push(
+        `Fecha programada: ${event.detalle.fechaProgramada}.`,
+      );
     }
     if (event.detalle?.tipoVehiculo) {
       contentParts.push(`Tipo de vehículo: ${event.detalle.tipoVehiculo}.`);
@@ -767,7 +897,9 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
           currency,
           ...(driverName ? { driverName } : {}),
         });
-        contentParts.push(`Comprobante emitido: ${issued.receipt.receiptCode}.`);
+        contentParts.push(
+          `Comprobante emitido: ${issued.receipt.receiptCode}.`,
+        );
         this.logger.log(
           `Comprobante ${issued.receipt.receiptCode} registrado para el viaje ${tripIdForReceipt}`,
         );
@@ -802,7 +934,23 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
         true,
       );
 
-      if (result.success || (result.status === 'FAILED' && !result.retryable)) {
+      if (
+        result.success ||
+        (result.status === 'FAILED' && !result.retryable)
+      ) {
+        if (result.duplicate && result.success) {
+          this.logger.log(
+            `Evento ${event.eventoId} ya procesado; se omite el envío duplicado`,
+          );
+        } else if (result.success) {
+          this.logger.log(
+            `Evento ${event.eventoId} procesado; notificación ${result.id} enviada`,
+          );
+        } else {
+          this.logger.error(
+            `Evento ${event.eventoId}: notificación no reintentable registrada como FAILED`,
+          );
+        }
         this.channel?.ack(message);
         return;
       }
@@ -833,9 +981,39 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
       });
       this.channel?.ack(message);
     } catch (error) {
-      this.logger.error('No se pudo preservar el evento inválido en la cola de fallos.');
+      this.logger.error(
+        'No se pudo preservar el evento inválido en la cola de fallos.',
+      );
       this.channel?.nack(message, false, true);
     }
+  }
+
+  private resolveRetryQueue(routingKey?: string): string {
+    if (!routingKey) {
+      return this.retryQueue;
+    }
+    if (this.retryQueues.has(routingKey)) {
+      return this.retryQueues.get(routingKey)!;
+    }
+    for (const [pattern, q] of this.retryQueues.entries()) {
+      if (pattern.includes('*') || pattern.includes('#')) {
+        const regexStr =
+          '^' +
+          pattern
+            .split('.')
+            .map((part) => {
+              if (part === '*') return '[^.]+';
+              if (part === '#') return '.*';
+              return part.replace(/[-[\]{}()+?.,\\^$|#\s]/g, '\\$&');
+            })
+            .join('\\.') +
+          '$';
+        if (new RegExp(regexStr).test(routingKey)) {
+          return q;
+        }
+      }
+    }
+    return this.retryQueue;
   }
 
   private async retryOrFail(
@@ -848,8 +1026,9 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
 
     try {
       if (retryCount < this.maxRetries) {
-        const baseRetryQueue =
-          this.retryQueues.get(message.fields.routingKey) ?? this.retryQueue;
+        const baseRetryQueue = this.resolveRetryQueue(
+          message.fields.routingKey,
+        );
         const retryQueue =
           nextRetryCount === 1
             ? baseRetryQueue
@@ -896,13 +1075,20 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
     if (!this.channel) {
       throw new Error('El canal RabbitMQ no está disponible.');
     }
+    const args: Record<string, unknown> = {
+      'x-message-ttl': retryDelayMs,
+      'x-dead-letter-exchange': this.exchange,
+    };
+    if (
+      routingKey &&
+      !routingKey.includes('*') &&
+      !routingKey.includes('#')
+    ) {
+      args['x-dead-letter-routing-key'] = routingKey;
+    }
     await this.channel.assertQueue(queue, {
       durable: true,
-      arguments: {
-        'x-message-ttl': retryDelayMs,
-        'x-dead-letter-exchange': this.exchange,
-        'x-dead-letter-routing-key': routingKey,
-      },
+      arguments: args,
     });
   }
 

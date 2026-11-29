@@ -6,7 +6,10 @@ import { promisify } from 'node:util';
 
 const traceId = '0123456789abcdef0123456789abcdef';
 
-it('exporta señales OTLP correlacionadas sin copiar valores de la petición o de excepciones', async () => {
+it.each([
+  ['predeterminado', undefined, 'm8-backend'],
+  ['configurado', 'm8-custom', 'm8-custom'],
+])('exporta señales OTLP correlacionadas con el nombre de servicio %s y sin datos sensibles', async (_, configuredName, expectedName) => {
   const received = new Map<string, string>();
   const collector = createServer((req, res) => {
     req.setEncoding('utf8');
@@ -54,6 +57,7 @@ it('exporta señales OTLP correlacionadas sin copiar valores de la petición o d
         OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${(collector.address() as AddressInfo).port}`,
         OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',
         OTEL_EXPORTER_OTLP_TIMEOUT: '1000',
+        ...(configuredName === undefined ? {} : { OTEL_SERVICE_NAME: configuredName }),
       },
     });
 
@@ -66,6 +70,20 @@ it('exporta señales OTLP correlacionadas sin copiar valores de la petición o d
     expect(received.get('/v1/logs')).toEqual(expect.stringContaining(traceId));
     expect(received.get('/v1/traces')).toEqual(expect.stringContaining(traceId));
     expect([...received.values()].join('\n')).not.toContain('secret-');
+    for (const [path, resourceKey] of [
+      ['/v1/metrics', 'resourceMetrics'],
+      ['/v1/traces', 'resourceSpans'],
+      ['/v1/logs', 'resourceLogs'],
+    ]) {
+      const [{ resource }] = JSON.parse(received.get(path)!)[resourceKey];
+      expect(resource.attributes).toContainEqual({
+        key: 'service.name',
+        value: { stringValue: expectedName },
+      });
+      expect(resource.attributes).not.toEqual(expect.arrayContaining([
+        expect.objectContaining({ key: expect.stringMatching(/^(host|process)\./) }),
+      ]));
+    }
   } finally {
     await new Promise<void>((done, reject) => collector.close((err) => err ? reject(err) : done()));
   }

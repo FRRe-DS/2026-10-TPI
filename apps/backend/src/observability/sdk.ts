@@ -12,6 +12,7 @@ export function startTelemetry(): void {
   try {
     const instance = new NodeSDK({
       autoDetectResources: false,
+      serviceName: process.env.OTEL_SERVICE_NAME,
       textMapPropagator: new W3CTraceContextPropagator(),
     });
     instance.start();

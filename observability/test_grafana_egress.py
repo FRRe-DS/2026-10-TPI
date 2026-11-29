@@ -1,5 +1,6 @@
 """Offline checks of the Grafana HTTPS egress policy."""
 
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -11,6 +12,14 @@ CLOUD = {
     'GRAFANA_CLOUD_OTLP_HOST': 'otlp-gateway-fixture.grafana.net',
     'GRAFANA_CLOUD_INSTANCE_ID': '123',
     'GRAFANA_CLOUD_API_TOKEN': 'fixture$LITERAL',
+}
+
+
+OTLP = {
+    'OTEL_SERVICE_NAME': 'm8-backend',
+    'OTEL_EXPORTER_OTLP_ENDPOINT': 'https://otlp-gateway-fixture.grafana.net/otlp',
+    'OTEL_EXPORTER_OTLP_PROTOCOL': 'http/protobuf',
+    'OTEL_EXPORTER_OTLP_HEADERS': 'Authorization=Basic%20MTIzOmE%3D',
 }
 
 
@@ -39,8 +48,59 @@ class GrafanaEgressConfigTest(unittest.TestCase):
             fixture.flush()
             return subprocess.run(
                 ('sh', str(ROOT / 'observability/grafana-egress.sh'), fixture.name),
-                cwd=ROOT, env=CLOUD, capture_output=True, text=True, timeout=5,
+                cwd=ROOT, env={**CLOUD, **OTLP}, capture_output=True, text=True, timeout=5,
             )
+
+    def test_grafana_exports_reach_nginx_with_literal_basic_auth(self):
+        self.assert_startup_credentials(
+            '\n'.join(f'export {key}="{value}"' for key, value in OTLP.items()),
+        )
+
+    def test_legacy_credentials_still_reach_nginx_with_basic_auth(self):
+        self.assert_startup_credentials(
+            '\n'.join(f'{key}={value}' for key, value in {**CLOUD, 'GRAFANA_CLOUD_API_TOKEN': 'a'}.items()),
+        )
+
+    def assert_startup_credentials(self, content):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixture = root / 'cloud.vars'
+            fixture.write_text(content)
+            source = (ROOT / 'observability/grafana-egress.sh').read_text()
+            script = root / 'egress.sh'
+            template = root / 'nginx.template'
+            template.touch()
+            script.write_text(source.replace('/etc/m8/grafana-egress.conf.template', str(template)))
+            for name, body in {
+                'envsubst': 'test "$GRAFANA_CLOUD_OTLP_HOST" = otlp-gateway-fixture.grafana.net &&\n'
+                            'test "$GRAFANA_EGRESS_BASIC_AUTH" = MTIzOmE=\n',
+                'nginx': 'test "$1" = -e && test "$3" = -c && test -f "$4" && rm -- "$4"\n',
+            }.items():
+                tool = root / name
+                tool.write_text('#!/bin/sh\n' + body)
+                tool.chmod(0o700)
+            stale = dict.fromkeys(OTLP, 'must-not-be-read-from-environment')
+            result = subprocess.run(
+                ('sh', str(script), str(fixture)),
+                env={**stale, 'PATH': f'{root}:{os.defpath}'},
+                capture_output=True, text=True, timeout=5,
+            )
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, '', ''))
+
+    def test_otlp_inputs_fail_closed_without_printing_values(self):
+        cases = (
+            ('OTEL_EXPORTER_OTLP_ENDPOINT', 'https://not-grafana.invalid/otlp', 'host'),
+            ('OTEL_EXPORTER_OTLP_ENDPOINT', 'https://otlp-gateway-fixture.grafana.net/other', 'endpoint'),
+            ('OTEL_EXPORTER_OTLP_PROTOCOL', 'grpc', 'protocol'),
+            ('OTEL_EXPORTER_OTLP_HEADERS', 'Authorization=Basic%20MTIzOmE=%0D%0A', 'headers'),
+            ('OTEL_EXPORTER_OTLP_HEADERS', '', 'headers'),
+        )
+        for key, value, label in cases:
+            with self.subTest(variable=key, case=label):
+                content = '\n'.join(f'{name}={item}' for name, item in {**OTLP, key: value}.items())
+                result = self.run_startup(content)
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (1, '', f'Grafana egress: invalid {label}\n'))
 
     def test_startup_requires_explicit_assignments_even_with_stale_environment(self):
         for key in CLOUD:

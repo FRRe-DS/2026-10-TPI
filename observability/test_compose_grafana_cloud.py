@@ -154,6 +154,7 @@ class GrafanaCloudComposeTest(unittest.TestCase):
             'OTEL_SDK_DISABLED': 'true',
             'OTEL_EXPORTER_OTLP_ENDPOINT': 'http://collector-test:4318',
             'OTEL_EXPORTER_OTLP_PROTOCOL': 'grpc',
+            'OTEL_EXPORTER_OTLP_HEADERS': 'Authorization=Basic%20fixture',
             'OTEL_SERVICE_NAME': 'm8-fixture',
         })
         env = app['services']['backend']['environment']
@@ -162,7 +163,9 @@ class GrafanaCloudComposeTest(unittest.TestCase):
         self.assertEqual(env['OTEL_EXPORTER_OTLP_PROTOCOL'], 'http/protobuf')
         self.assertEqual(env['OTEL_SERVICE_NAME'], 'm8-fixture')
         for service in app['services'].values():
-            self.assertTrue(CLOUD.keys().isdisjoint(service.get('environment', {})),
+            runtime_env = service.get('environment', {})
+            self.assertNotIn('OTEL_EXPORTER_OTLP_HEADERS', runtime_env)
+            self.assertTrue(CLOUD.keys().isdisjoint(runtime_env),
                             'Cloud env must not be passed to app services')
 
     def test_collector_targets_only_internal_proxy_for_all_three_signals(self):

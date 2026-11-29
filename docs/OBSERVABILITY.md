@@ -8,15 +8,22 @@ Requisitos: Docker Engine **28.0 o posterior** (también si usás Docker Desktop
 
 ### Configurar las credenciales del proxy
 
-En Grafana Cloud, abrí la configuración de ingesta **OpenTelemetry (OTLP)** del stack. Creá un token de una política de acceso limitada a **ese stack** y a los permisos `metrics:write`, `traces:write` y `logs:write`. Configurá estas variables en un archivo **fuera del repositorio**, dentro de un directorio privado con permisos `0700`. El archivo necesita permiso de lectura para el usuario del proxy (UID 101); podés usar `0444` siempre dentro del directorio `0700`:
+En Grafana Cloud, abrí la configuración de ingesta **OpenTelemetry (OTLP)** del stack. Creá un token de una política de acceso limitada a **ese stack** y a los permisos `metrics:write`, `traces:write` y `logs:write`. Guardá la configuración en un archivo no versionado, idealmente **fuera del repositorio**, dentro de un directorio privado con permisos `0700`. El archivo necesita permiso de lectura para el usuario del proxy (UID 101); podés usar `0444` siempre dentro del directorio `0700`:
 
-| Variable | Valor de la configuración de ingesta |
-| --- | --- |
-| `GRAFANA_CLOUD_OTLP_HOST` | Solo el hostname público de ingesta en formato `otlp-gateway-<región>.grafana.net`, sin `https://`, puerto ni `/otlp`. |
-| `GRAFANA_CLOUD_INSTANCE_ID` | ID de instancia indicado como usuario de la ingesta OTLP (Basic Auth). |
-| `GRAFANA_CLOUD_API_TOKEN` | Token de escritura de la política. |
+Pegá el bloque de **OpenTelemetry** de Grafana en el archivo privado. Usá `m8-backend` como nombre de servicio:
 
-Usá una línea `NOMBRE=valor` por variable, sin comillas ni `export`. El proxy lee el archivo directamente, sin interpretar el shell ni heredar sus valores; rechaza las claves desnudas y duplicadas. No agregues las credenciales al `.env` ni al entorno de la app. Pasá solo la ruta absoluta en `M8_GRAFANA_ENV_FILE`; **no uses `--env-file`**. Compose monta el archivo de solo lectura únicamente en `grafana-egress`. Quien controla el daemon puede acceder al archivo: usá un motor local de confianza y revocá el token si queda expuesto.
+```sh
+export OTEL_SERVICE_NAME="m8-backend"
+export OTEL_EXPORTER_OTLP_ENDPOINT="https://otlp-gateway-<región>.grafana.net/otlp"
+export OTEL_EXPORTER_OTLP_PROTOCOL="http/protobuf"
+export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Basic%20<valor-de-Grafana>"
+```
+
+Copiá el endpoint y el header completos tal como los da tu stack. El proxy lee el archivo como texto, no lo ejecuta. Usa las tres variables `OTEL_EXPORTER_OTLP_*`; el nombre efectivo de servicio lo configura el backend, cuyo valor predeterminado es `m8-backend`. Si querés otro nombre, definí `OTEL_SERVICE_NAME` en el `.env` de la raíz y cambiá el filtro del dashboard.
+
+Si preferís guardar el archivo dentro de tu copia local del repo, usá `observability/.private/.env.local`: Git ignora `.env.local` y el build excluye `observability/.private/`. Mantené el directorio privado con permisos `0700`. No agregues las credenciales al `.env` de la raíz ni ejecutes `source` sobre el archivo. Guardá o exportá solo la ruta absoluta en `M8_GRAFANA_ENV_FILE`; **no uses `--env-file`** con las credenciales. Compose monta el archivo de solo lectura únicamente en `grafana-egress`.
+
+El formato anterior (`GRAFANA_CLOUD_OTLP_HOST`, `GRAFANA_CLOUD_INSTANCE_ID`, `GRAFANA_CLOUD_API_TOKEN`) sigue disponible, pero no lo mezcles con el bloque OTLP. Quien controla el daemon puede acceder al archivo: usá un motor local de confianza y revocá el token si queda expuesto.
 
 Desde la raíz del repositorio:
 

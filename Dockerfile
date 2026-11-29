@@ -17,8 +17,8 @@ COPY packages/contracts/package.json ./packages/contracts/
 COPY apps/backend/package.json ./apps/backend/
 COPY apps/frontend/package.json ./apps/frontend/
 
-# Instalar dependencias
-RUN npm ci
+# Instalar dependencias y conservar la ruta aunque npm las eleve a la raíz
+RUN npm ci && mkdir -p apps/backend/node_modules
 
 # Copiar código fuente y esquemas
 COPY packages/contracts ./packages/contracts
@@ -45,6 +45,7 @@ ENV PORT=3000
 # Copiar estructura y compilados
 COPY --from=builder /app/package.json /app/package-lock.json ./
 COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/apps/backend/node_modules ./apps/backend/node_modules
 COPY --from=builder /app/packages/contracts ./packages/contracts
 COPY --from=builder /app/apps/backend/package.json ./apps/backend/
 COPY --from=builder /app/apps/backend/dist ./apps/backend/dist
@@ -52,6 +53,9 @@ COPY --from=builder /app/apps/backend/prisma ./apps/backend/prisma
 
 # Ejecutar como usuario no privilegiado (buenas prácticas OCI / RNF-12)
 USER node
+
+# Verificar que el runtime pueda cargar la telemetría sin conectar a un Collector.
+RUN OTEL_SDK_DISABLED=true node -e "require('./apps/backend/dist/observability/preload.js')"
 
 EXPOSE 3000
 

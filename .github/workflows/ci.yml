@@ -52,13 +52,34 @@ jobs:
         run: docker build -t g10-m8-backend:test .
 
   e2e:
-    name: E2E (pending implementation)
-    # Quitar el false cuando haya un test E2E
-    if: ${{ false && github.event_name == 'pull_request' && github.base_ref == 'main' && github.head_ref == 'develop' }}
+    name: E2E desplegado de M8
+    if: github.event_name == 'pull_request' && github.base_ref == 'main' && github.head_ref == 'develop'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
-      - name: E2E placeholder
-        run: echo "E2E tests have not been implemented yet."
+      - name: Obtener el código
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Ejecutar escenarios E2E
+        run: >-
+          docker compose --project-name
+          "g10-m8-e2e-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          --env-file e2e/compose.env
+          -f e2e/docker-compose.yml
+          up --build --abort-on-container-exit --exit-code-from e2e
+
+      - name: Limpiar el stack E2E
+        if: always()
+        run: >-
+          docker compose --project-name
+          "g10-m8-e2e-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          --env-file e2e/compose.env
+          -f e2e/docker-compose.yml
+          down --volumes --remove-orphans
 
   publish:
     name: Publish ${{ matrix.image }} to GHCR

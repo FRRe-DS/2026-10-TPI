@@ -57,9 +57,10 @@ class GrafanaCloudComposeTest(unittest.TestCase):
         self.assertEqual(network['name'], 'm8-observability')
         self.assertTrue(network['external'])
 
-    def test_collector_only_publishes_otlp_http_on_loopback(self):
+    def test_collector_publishes_both_otlp_protocols_on_loopback(self):
         config = self.config(OBSERVABILITY, {
-            **STALE_CLOUD, 'M8_GRAFANA_ENV_FILE': '/dev/null', 'M8_OTLP_HTTP_PORT': '14318',
+            **STALE_CLOUD, 'M8_GRAFANA_ENV_FILE': '/dev/null',
+            'M8_OBS_OTLP_GRPC_PORT': '14317', 'M8_OBS_OTLP_HTTP_PORT': '14318',
         })
         self.assert_observability_network(config)
         self.assertEqual(set(config['services']), {'collector', 'grafana-egress'})
@@ -69,10 +70,14 @@ class GrafanaCloudComposeTest(unittest.TestCase):
         self.assertTrue(config['networks']['grafana_ingest']['internal'])
         self.assertEqual(config['networks']['grafana_ingest']['driver'], 'bridge')
         self.assertIn('m8-otel-collector', service['networks']['observability']['aliases'])
-        self.assertEqual(len(service['ports']), 1)
-        port = service['ports'][0]
-        self.assertEqual((port['host_ip'], str(port['published']), port['target'], port['protocol']),
-                         ('127.0.0.1', '14318', 4318, 'tcp'))
+        self.assertTrue(service['init'])
+        self.assertEqual(service['restart'], 'unless-stopped')
+        self.assertTrue(config['services']['grafana-egress']['init'])
+        self.assertEqual(config['services']['grafana-egress']['restart'], 'unless-stopped')
+        self.assertEqual({(p['host_ip'], str(p['published']), p['target'], p['protocol'])
+                          for p in service['ports']}, {
+            ('127.0.0.1', '14317', 4317, 'tcp'), ('127.0.0.1', '14318', 4318, 'tcp'),
+        })
         self.assertEqual(len(service['volumes']), 1, 'Only the Collector config may be mounted')
         mount = service['volumes'][0]
         self.assertEqual(Path(mount['source']), ROOT / 'observability/otel-collector.yml')
@@ -117,13 +122,22 @@ class GrafanaCloudComposeTest(unittest.TestCase):
             self.assertFalse(service.get('environment'))
             self.assertFalse(service.get('env_file'))
 
-    def test_egress_requires_an_explicit_env_file(self):
-        for env in (STALE_CLOUD, {**STALE_CLOUD, 'M8_GRAFANA_ENV_FILE': ''}):
-            with self.subTest(empty='M8_GRAFANA_ENV_FILE' in env):
-                result = self.config_result(OBSERVABILITY, env)
-                self.assertNotEqual(result.returncode, 0, 'Missing or empty env file path must be rejected')
-                self.assertTrue('required variable M8_GRAFANA_ENV_FILE' in result.stderr,
-                                'Compose must name the missing file variable')
+    def test_egress_defaults_to_an_unversioned_compose_local_file(self):
+        config = self.config(OBSERVABILITY, STALE_CLOUD)
+        cloud_mount, = [mount for mount in config['services']['grafana-egress']['volumes']
+                        if mount['target'] == '/run/m8/grafana-cloud.vars']
+        self.assertEqual(Path(cloud_mount['source']), ROOT / 'observability/.env.grafana')
+        self.assertTrue(cloud_mount['read_only'])
+        self.assertFalse(cloud_mount['bind']['create_host_path'])
+        ignore = subprocess.run(('git', 'check-ignore', '--quiet', '--', 'observability/.env.grafana'),
+                                cwd=ROOT, capture_output=True, timeout=5)
+        self.assertEqual(ignore.returncode, 0, 'The default credential path must be ignored by Git')
+        self.assertIn('observability/.env.grafana', (ROOT / '.dockerignore').read_text().splitlines())
+
+    def test_collector_keeps_legacy_http_port_and_default_grpc_port(self):
+        config = self.config(OBSERVABILITY, {'M8_OTLP_HTTP_PORT': '24318'})
+        self.assertEqual({p['target']: str(p['published']) for p in config['services']['collector']['ports']},
+                         {4317: '4317', 4318: '24318'})
 
     def test_app_opt_in_only_connects_backend_without_cloud_credentials(self):
         base = self.config(APP)
@@ -171,7 +185,8 @@ class GrafanaCloudComposeTest(unittest.TestCase):
     def test_collector_targets_only_internal_proxy_for_all_three_signals(self):
         config = (ROOT / 'observability/otel-collector.yml').read_text()
         self.assertEqual([line.strip() for line in config.splitlines() if 'endpoint:' in line], [
-            'endpoint: 0.0.0.0:4318', 'endpoint: http://grafana-egress:8080/otlp',
+            'endpoint: 0.0.0.0:4317', 'endpoint: 0.0.0.0:4318',
+            'endpoint: http://grafana-egress:8080/otlp',
         ])
         self.assertEqual(config.count('exporters: [otlphttp/grafana_cloud]'), 3)
         self.assertNotRegex(config, 'GRAFANA_CLOUD_|basicauth|authenticator:')

@@ -21,7 +21,7 @@ export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Basic%20<valor-de-Grafana>"
 
 Copiá el endpoint y el header completos tal como los da tu stack. El proxy lee el archivo como texto, no lo ejecuta. Usa las tres variables `OTEL_EXPORTER_OTLP_*`; el nombre efectivo de servicio lo configura el backend, cuyo valor predeterminado es `m8-backend`. Si querés otro nombre, definí `OTEL_SERVICE_NAME` en el `.env` de la raíz y cambiá el filtro del dashboard.
 
-Si preferís guardar el archivo dentro de tu copia local del repo, usá `observability/.private/.env.local`: Git ignora `.env.local` y el build excluye `observability/.private/`. Mantené el directorio privado con permisos `0700`. No agregues las credenciales al `.env` de la raíz ni ejecutes `source` sobre el archivo. Guardá o exportá solo la ruta absoluta en `M8_GRAFANA_ENV_FILE`; **no uses `--env-file`** con las credenciales. Compose monta el archivo de solo lectura únicamente en `grafana-egress`.
+Por defecto, Compose busca `observability/.env.grafana`. Git y el build de Docker excluyen ese archivo. Asegurate de que el usuario del proxy (UID 101) pueda leerlo sin darle permiso de lectura a todos. En Linux, podés otorgarle lectura con una ACL (`setfacl -m u:101:r observability/.env.grafana`). Si lo guardás en otro lugar, definí `M8_GRAFANA_ENV_FILE` con la ruta absoluta. No pongas las credenciales en el `.env` de la raíz ni uses `source` o `--env-file`: Compose monta el archivo de solo lectura únicamente en `grafana-egress`.
 
 El formato anterior (`GRAFANA_CLOUD_OTLP_HOST`, `GRAFANA_CLOUD_INSTANCE_ID`, `GRAFANA_CLOUD_API_TOKEN`) sigue disponible, pero no lo mezcles con el bloque OTLP. Quien controla el daemon puede acceder al archivo: usá un motor local de confianza y revocá el token si queda expuesto.
 
@@ -32,11 +32,13 @@ Desde la raíz del repositorio:
 docker network ls --filter name='^m8-observability$' --format '{{.Name}}' | grep -qx m8-observability \
   || docker network create m8-observability
 
-export M8_GRAFANA_ENV_FILE=/ruta/privada/grafana-cloud.env
+# Si usás observability/.env.grafana, no hace falta exportar nada.
 docker compose -p m8-observability -f observability/compose.yml up -d --wait
 ```
 
-Si migrás desde LGTM, detené primero el contenedor anterior para liberar el puerto 4318. El Collector (`docker.io/otel/opentelemetry-collector-contrib:0.148.0`) no monta el socket Docker, no sirve una UI local y no abre OTLP/gRPC. Solo publica OTLP/HTTP sin autenticación en `127.0.0.1:4318`. Los pares Docker de la red de observabilidad pueden acceder al receptor interno: conectá solo servicios locales de confianza. Si el puerto del host está ocupado, definí `M8_OTLP_HTTP_PORT`; el alias Docker conserva el puerto interno 4318.
+El Collector publica OTLP/gRPC en `127.0.0.1:4317` y OTLP/HTTP en `127.0.0.1:4318`, como el Compose del Grupo 7. Los puertos del host se pueden cambiar con `M8_OBS_OTLP_GRPC_PORT` y `M8_OBS_OTLP_HTTP_PORT`; el override anterior `M8_OTLP_HTTP_PORT` sigue funcionando si no definís `M8_OBS_OTLP_HTTP_PORT`. El overlay del backend sigue usando el puerto HTTP interno 4318.
+
+Si migrás desde LGTM o corrés también el stack del Grupo 7, verificá que los puertos y la red no estén ocupados por otro stack antes de iniciar este. El Collector no monta el socket Docker ni sirve una UI local. La ingesta local no requiere autenticación; los pares de la red Docker compartida pueden acceder al receptor, así que conectá solo servicios de confianza.
 
 El proxy `grafana-egress` (`nginx:1.30.0-alpine`) no publica puertos ni se conecta a la red de la app. Solo comparte con el Collector un puente interno dedicado y tiene otro puente para llegar a Cloud. Acepta únicamente `POST` en las rutas OTLP de métricas, trazas y logs. Valida las variables del archivo al arrancar sin mostrar sus valores. `--wait` comprueba que ambos contenedores están en ejecución, no que Cloud recibió datos; verificalo desde Explore luego de emitir señales.
 
@@ -173,7 +175,7 @@ publicar_demo
 
 ### Collector fuera de servicio
 
-En la terminal original (con `M8_GRAFANA_ENV_FILE` definido):
+En la terminal original (con `M8_GRAFANA_ENV_FILE` definido solo si usás una ruta distinta de la predeterminada):
 
 ```sh
 # -p explícito: COMPOSE_PROJECT_NAME=m8-demo selecciona la app, no observabilidad.

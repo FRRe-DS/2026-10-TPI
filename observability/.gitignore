@@ -1,0 +1,2 @@
+# Private Grafana Cloud credentials for the local Compose.
+/.env.grafana

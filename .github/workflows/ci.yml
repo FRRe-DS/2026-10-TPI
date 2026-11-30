@@ -64,13 +64,32 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Ejecutar escenarios E2E
-        run: >-
-          docker compose --project-name
-          "g10-m8-e2e-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          --env-file e2e/compose.env
-          -f e2e/docker-compose.yml
-          up --build --abort-on-container-exit --exit-code-from e2e
+      - name: Test the E2E evidence guard
+        run: node --test e2e/verify-run.test.mjs
+
+      - name: Run and verify deployed E2E scenarios
+        shell: bash
+        run: |
+          compose=(docker compose --project-name "g10-m8-e2e-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" --env-file e2e/compose.env -f e2e/docker-compose.yml)
+          status=0
+          "${compose[@]}" up --build --abort-on-container-exit --exit-code-from e2e || status=$?
+          printf '%s\n' "$status" > e2e-compose.status
+          ids="$("${compose[@]}" ps --all --quiet e2e)"
+          test "$(printf '%s\n' "$ids" | wc -w)" -eq 1
+          docker inspect --format '{{json .State}}' "$ids" > e2e-state.json
+          docker logs "$ids" > e2e-tap.log 2>&1
+          node e2e/verify-run.mjs "$status" e2e-state.json e2e-tap.log
+
+      - name: Preserve E2E evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: g10-m8-e2e-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            e2e-compose.status
+            e2e-state.json
+            e2e-tap.log
+          if-no-files-found: warn
 
       - name: Limpiar el stack E2E
         if: always()

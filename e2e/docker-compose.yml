@@ -25,7 +25,7 @@ services:
       RABBITMQ_DEFAULT_USER: ${E2E_RABBIT_USER:?Use e2e/compose.env}
       RABBITMQ_DEFAULT_PASS: ${E2E_RABBIT_PASSWORD:?Use e2e/compose.env}
     healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      test: ["CMD-SHELL", "rabbitmq-diagnostics -q check_running && rabbitmq-diagnostics -q check_port_listener 5672"]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -53,7 +53,7 @@ services:
 
   e2e:
     image: node:20-alpine
-    command: ["node", "--test", "/e2e/qr-replay.test.mjs", "/e2e/assignment.test.mjs"]
+    command: ["node", "--test", "--test-reporter=tap", "/e2e/qr-replay.test.mjs", "/e2e/assignment.test.mjs"]
     environment:
       E2E_RABBIT_USER: ${E2E_RABBIT_USER}
       E2E_RABBIT_PASSWORD: ${E2E_RABBIT_PASSWORD}

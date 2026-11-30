@@ -1,0 +1,67 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: m8_e2e
+      POSTGRES_USER: ${E2E_DB_USER:?Use e2e/compose.env}
+      POSTGRES_PASSWORD: ${E2E_DB_PASSWORD:?Use e2e/compose.env}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: ${E2E_RABBIT_USER:?Use e2e/compose.env}
+      RABBITMQ_DEFAULT_PASS: ${E2E_RABBIT_PASSWORD:?Use e2e/compose.env}
+    healthcheck:
+      test: ["CMD-SHELL", "rabbitmq-diagnostics -q check_running && rabbitmq-diagnostics -q check_port_listener 5672"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  mailpit:
+    image: axllent/mailpit:v1.33.1
+
+  backend:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    environment:
+      DATABASE_URL: postgresql://${E2E_DB_USER}:${E2E_DB_PASSWORD}@postgres:5432/m8_e2e
+      DIRECT_URL: postgresql://${E2E_DB_USER}:${E2E_DB_PASSWORD}@postgres:5432/m8_e2e
+      REDIS_HOST: redis
+      RABBITMQ_URL: amqp://${E2E_RABBIT_USER}:${E2E_RABBIT_PASSWORD}@rabbitmq:5672
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+      OTEL_SDK_DISABLED: "true"
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+      mailpit: { condition: service_started }
+
+  e2e:
+    image: node:20-alpine
+    command: ["node", "--test", "--test-reporter=tap", "/e2e/qr-replay.test.mjs", "/e2e/assignment.test.mjs"]
+    environment:
+      E2E_RABBIT_USER: ${E2E_RABBIT_USER}
+      E2E_RABBIT_PASSWORD: ${E2E_RABBIT_PASSWORD}
+    volumes:
+      - ./:/e2e:ro
+    depends_on:
+      backend: { condition: service_healthy }
+
+networks:
+  default:
+    internal: true

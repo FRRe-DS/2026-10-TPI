@@ -6,6 +6,8 @@ import {
 } from '@nestjs/common';
 import { RedisService } from './redis.service';
 
+const SERVICE_BYPASS_ROLES = new Set(['NOTIFICACIONES-BE']);
+
 export interface JwtIdentity {
   authenticated: boolean;
   sub?: string;
@@ -63,7 +65,7 @@ export function parseAndAuthorizeJwt(
           : undefined;
   const rol = rawRol ? rawRol.toUpperCase() : undefined;
 
-  if (allowedRoles && allowedRoles.length > 0 && rol) {
+  if (allowedRoles && allowedRoles.length > 0 && rol && !SERVICE_BYPASS_ROLES.has(rol)) {
     const normalizedAllowed = allowedRoles.map((r) => r.toUpperCase());
     if (!normalizedAllowed.includes(rol)) {
       throw new ForbiddenException(

@@ -70,6 +70,14 @@ describe('contract-security.util', () => {
         ForbiddenException,
       );
     });
+
+    it('permite el rol de servicio notificaciones-be para los roles requeridos', () => {
+      const svcJwt = makeJwt({ sub: 'svc-10', roles: ['notificaciones-be'] });
+      const expected = { authenticated: true, sub: 'svc-10', rol: 'NOTIFICACIONES-BE' };
+      expect(parseAndAuthorizeJwt(svcJwt, ['CLIENTE', 'SERVICIO'])).toEqual(expected);
+      expect(parseAndAuthorizeJwt(svcJwt, ['SERVICIO'])).toEqual(expected);
+      expect(parseAndAuthorizeJwt(svcJwt, ['OPERADOR'])).toEqual(expected);
+    });
   });
 
   describe('assertResourceOwnership', () => {

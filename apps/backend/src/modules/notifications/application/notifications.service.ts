@@ -75,8 +75,17 @@ export class NotificationsService {
     eventId?: string,
     retryPending = false,
     deferRetriesToQueue = false,
+    manualRetry = false,
   ): Promise<NotificationSendResult> {
-    this.logger.log(`Enviando notificación [${dto.channel}] a: ${dto.recipient}`);
+    if (manualRetry) {
+      return this.sendNotificationUseCase.execute(
+        dto,
+        eventId,
+        retryPending,
+        deferRetriesToQueue,
+        manualRetry,
+      );
+    }
     return this.sendNotificationUseCase.execute(
       dto,
       eventId,
@@ -89,7 +98,7 @@ export class NotificationsService {
     const log = await this.notificationLogRepository.findByEventId(eventId);
     if (!log) {
       this.logger.warn(
-        `No existe NotificationLog para el evento agotado ${eventId}; se conserva en la DLQ.`,
+        'No existe NotificationLog para el evento agotado; se conserva en la DLQ.',
       );
       return;
     }
@@ -265,6 +274,8 @@ export class NotificationsService {
         referenceType: log.referenceType,
       },
       log.eventId ?? undefined,
+      true,
+      false,
       true,
     );
 

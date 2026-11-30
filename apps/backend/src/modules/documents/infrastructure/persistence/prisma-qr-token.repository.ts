@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../../../common/prisma.service';
+import { reportTelemetry } from '../../../../observability/telemetry';
 import {
   QrTokenData,
   QrTokenRecord,
@@ -37,10 +38,9 @@ export class PrismaQrTokenRepository implements QrTokenRepositoryPort {
       const record = this.toRecord(created);
       this.memoryFallback.set(data.token, record);
       return record;
-    } catch (err: any) {
-      this.logger.warn(
-        `No se pudo persistir QrVerificationToken en base de datos: ${err.message}. Usando memoria de respaldo.`,
-      );
+    } catch {
+      reportTelemetry('WARN', 'qr.persistence.fallback');
+      this.logger.warn('No se pudo persistir QrVerificationToken. Usando memoria de respaldo.');
       const record: QrTokenRecord = {
         id: 'mem-' + Date.now(),
         token: data.token,
@@ -64,10 +64,8 @@ export class PrismaQrTokenRepository implements QrTokenRepositoryPort {
       if (row) {
         return this.toRecord(row);
       }
-    } catch (err: any) {
-      this.logger.warn(
-        `Error consultando QrVerificationToken en base de datos: ${err.message}. Consultando memoria de respaldo.`,
-      );
+    } catch {
+      this.logger.warn('Error consultando QrVerificationToken. Consultando memoria de respaldo.');
     }
     return this.memoryFallback.get(token) ?? null;
   }
@@ -95,10 +93,8 @@ export class PrismaQrTokenRepository implements QrTokenRepositoryPort {
         return true;
       }
       return false;
-    } catch (err: any) {
-      this.logger.warn(
-        `Error actualizando QrVerificationToken en base de datos: ${err.message}. Usando memoria de respaldo.`,
-      );
+    } catch {
+      this.logger.warn('Error actualizando QrVerificationToken. Usando memoria de respaldo.');
       const mem = this.memoryFallback.get(token);
       if (mem && !mem.isUsed) {
         mem.isUsed = true;

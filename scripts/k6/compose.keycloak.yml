@@ -1,0 +1,12 @@
+# Publish only the disposable M8 API for the native k6 runner.
+services:
+  backend:
+    ports:
+      - '127.0.0.1:3000:3000'
+    networks:
+      - default
+      - runner_host
+
+networks:
+  # Docker cannot publish ports from a container attached only to internal networks.
+  runner_host: {}

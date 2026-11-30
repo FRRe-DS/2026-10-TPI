@@ -53,6 +53,30 @@ describe('NotificationsService', () => {
     });
   });
 
+  it('identifies a standalone manual retry without deferring SMTP retries', async () => {
+    const log = {
+      ...notification,
+      id: 'notification-1',
+      eventId: null,
+      status: 'FAILED' as const,
+      retryCount: 3,
+      lastError: 'SMTP no disponible',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    repoMock.findMany.mockResolvedValueOnce([log]);
+
+    await expect(service.retry(log.id)).resolves.toMatchObject({ status: 'SENT' });
+
+    expect(useCaseMock.execute).toHaveBeenCalledWith(
+      expect.objectContaining(notification),
+      undefined,
+      true,
+      false,
+      true,
+    );
+  });
+
   it('obtiene los logs filtrando por destinatario y estado válido', async () => {
     const logs = await service.getLogs('pasajero@ejemplo.com', 'SENT');
 

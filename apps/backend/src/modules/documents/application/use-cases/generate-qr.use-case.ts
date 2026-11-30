@@ -1,4 +1,5 @@
 import { Injectable, Inject, Logger } from '@nestjs/common';
+import { recordQr, reportTelemetry, traceOperation } from '../../../../observability/telemetry';
 import { GenerateQrDto } from '../dto/documents.dto';
 import {
   QrTokenRepositoryPort,
@@ -37,6 +38,24 @@ export class GenerateQrUseCase {
   ) {}
 
   async execute(dto: GenerateQrDto): Promise<GenerateQrResult> {
+    return traceOperation('m8.qr.generate', async () => {
+      let stage: 'prepare' | 'cache' | 'persistence' | 'rendering' = 'prepare';
+      try {
+        const result = await this.generate(dto, (nextStage) => { stage = nextStage; });
+        recordQr('generated');
+        return result;
+      } catch (error) {
+        recordQr('failed');
+        reportTelemetry('ERROR', `qr.${stage}.failed`);
+        throw error;
+      }
+    });
+  }
+
+  private async generate(
+    dto: GenerateQrDto,
+    stage: (value: 'cache' | 'persistence' | 'rendering') => void,
+  ): Promise<GenerateQrResult> {
     const ttl = dto.ttlSeconds || 300;
     const randomHex = crypto.randomBytes(16).toString('hex');
     const token = `qr_${dto.tripId}_${randomHex}`;
@@ -50,9 +69,11 @@ export class GenerateQrUseCase {
       isUsed: false,
     });
 
+    stage('cache');
     // 1. Almacenar en Redis con TTL para acceso rápido y expiración automática
     await this.redis.set(`qr:${token}`, payload, ttl);
 
+    stage('persistence');
     // 2. Almacenar mediante el puerto de repositorio para persistencia y auditoría
     await this.qrTokenRepo.save({
       token,
@@ -62,6 +83,7 @@ export class GenerateQrUseCase {
       isUsed: false,
     });
 
+    stage('rendering');
     // 3. Renderizar código QR en base64 (DataURL)
     const qrDataUrl = await QRCode.toDataURL(token, {
       errorCorrectionLevel: 'H',
@@ -69,7 +91,7 @@ export class GenerateQrUseCase {
       scale: 8,
     });
 
-    this.logger.log(`QR generado para viaje ${dto.tripId} con TTL ${ttl}s`);
+    this.logger.log('QR generado');
 
     return {
       token,

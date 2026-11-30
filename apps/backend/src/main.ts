@@ -1,9 +1,4 @@
-import * as dotenv from 'dotenv';
-import { resolve } from 'path';
-
-// Cargar variables de entorno desde la raíz del monorepo y/o directorio actual
-dotenv.config({ path: resolve(__dirname, '../../../.env') });
-dotenv.config();
+import './observability/preload';
 
 import { NestFactory } from '@nestjs/core';
 import { NestExpressApplication } from '@nestjs/platform-express';
@@ -19,6 +14,7 @@ import {
   ProblemDetailsFilter,
   resolveRequestId,
 } from './common/problem-details.filter';
+import { httpTelemetry } from './observability/http-telemetry';
 
 async function bootstrap() {
   const logger = new Logger('Bootstrap');
@@ -36,6 +32,11 @@ async function bootstrap() {
     res.setHeader('X-Request-Id', requestId);
     next();
   });
+
+  if (process.env.OTEL_SDK_DISABLED === 'false') {
+    app.use(httpTelemetry);
+    app.enableShutdownHooks();
+  }
 
   // Validación de Content-Type application/json (415) y límite de 1 MiB (413)
   app.use((req: any, _res: any, next: (err?: any) => void) => {

@@ -7,7 +7,16 @@ import {
   ConsumeMessage,
 } from 'amqplib';
 import * as amqp from 'amqplib';
-import { NotificationsService } from '../../application/notifications.service';
+import {
+  getTraceHeaders,
+  recordRabbit,
+  reportTelemetry,
+  traceOperation,
+} from '../../../../observability/telemetry';
+import {
+  type NotificationSendResult,
+  NotificationsService,
+} from '../../application/notifications.service';
 import { NotificationChannelDto } from '../../application/dto/send-notification.dto';
 import { IssueReceiptUseCase } from '../../../documents/application/use-cases/issue-receipt.use-case';
 
@@ -83,8 +92,9 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
 
     try {
       this.connection = await amqp.connect(url);
-      this.connection.on('error', (error: Error) => {
-        this.logger.error(`Error de conexión RabbitMQ: ${error.message}`);
+      this.connection.on('error', () => {
+        reportTelemetry('ERROR', 'rabbit.notification.connection_failed');
+        this.logger.error('rabbit.notification.connection_failed');
       });
 
       this.channel = await this.connection.createConfirmChannel();
@@ -131,15 +141,10 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
         { noAck: false },
       );
 
-      this.logger.log(
-        `Escuchando ${exchange} (${routingKeys.join(', ')}) en la cola durable ${queue}`,
-      );
+      this.logger.log('rabbit.notification.ready');
     } catch (error) {
-      const details = error instanceof Error ? error.message : String(error);
-      this.logger.error(
-        `No se pudo iniciar el consumidor RabbitMQ: ${details}`,
-        error instanceof Error ? error.stack : undefined,
-      );
+      reportTelemetry('ERROR', 'rabbit.notification.start_failed');
+      this.logger.error('rabbit.notification.start_failed');
       await this.closeConnection();
       throw error;
     }
@@ -149,11 +154,18 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
     await this.closeConnection();
   }
 
-  private async handleMessage(message: ConsumeMessage): Promise<void> {
+  private handleMessage(message: ConsumeMessage): Promise<void> {
+    return traceOperation('rabbit.notification.consume', () => this.processMessage(message), {
+      consumer: true,
+      traceparent: message.properties.headers?.traceparent,
+    });
+  }
+
+  private async processMessage(message: ConsumeMessage): Promise<void> {
     let event: unknown;
     try {
       event = JSON.parse(message.content.toString('utf8'));
-    } catch (error) {
+    } catch {
       await this.rejectMalformedMessage(message, 'el contenido no es JSON válido');
       return;
     }
@@ -210,20 +222,7 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
         result.success ||
         (result.status === 'FAILED' && !result.retryable)
       ) {
-        if (result.duplicate && result.success) {
-          this.logger.log(
-            `Evento ${notification.eventId} ya procesado; se omite el envío duplicado`,
-          );
-        } else if (result.success) {
-          this.logger.log(
-            `Evento ${notification.eventId} procesado; notificación ${result.id} enviada`,
-          );
-        } else {
-          this.logger.error(
-            `Evento ${notification.eventId}: notificación no reintentable registrada como FAILED`,
-          );
-        }
-        this.channel?.ack(message);
+        this.ackProcessed(message, result);
         return;
       }
 
@@ -235,11 +234,8 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
           : 'proveedor de notificaciones no disponible',
       );
     } catch (error) {
+      reportTelemetry('ERROR', 'rabbit.notification.processing_failed');
       const details = error instanceof Error ? error.message : String(error);
-      this.logger.error(
-        `No se pudo procesar el evento ${notification.eventId}: ${details}`,
-        error instanceof Error ? error.stack : undefined,
-      );
       await this.retryOrFail(message, notification.eventId, details);
     }
   }
@@ -768,9 +764,7 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
           ...(driverName ? { driverName } : {}),
         });
         contentParts.push(`Comprobante emitido: ${issued.receipt.receiptCode}.`);
-        this.logger.log(
-          `Comprobante ${issued.receipt.receiptCode} registrado para el viaje ${tripIdForReceipt}`,
-        );
+        this.logger.log('Comprobante registrado.');
         if (issued.pdf) {
           attachments = [
             {
@@ -780,9 +774,7 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
             },
           ];
         } else {
-          this.logger.warn(
-            `Comprobante ${issued.receipt.receiptCode} registrado sin PDF generado: ${issued.pdfError}`,
-          );
+          this.logger.warn('Comprobante registrado sin PDF generado.');
         }
       }
 
@@ -803,7 +795,7 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
       );
 
       if (result.success || (result.status === 'FAILED' && !result.retryable)) {
-        this.channel?.ack(message);
+        this.ackProcessed(message, result);
         return;
       }
 
@@ -813,12 +805,33 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
         'proveedor de notificaciones no disponible',
       );
     } catch (error) {
+      reportTelemetry('ERROR', 'rabbit.notification.processing_failed');
       const details = error instanceof Error ? error.message : String(error);
-      this.logger.error(
-        `No se pudo completar el evento ${event.eventoId}: ${details}`,
-        error instanceof Error ? error.stack : undefined,
-      );
       await this.retryOrFail(message, event.eventoId, details);
+    }
+  }
+
+  private ackProcessed(message: ConsumeMessage, result: NotificationSendResult): void {
+    if (result.success) {
+      reportTelemetry(
+        'INFO',
+        result.duplicate ? 'rabbit.notification.duplicate' : 'rabbit.notification.processed',
+      );
+    } else {
+      reportTelemetry('ERROR', 'rabbit.notification.not_retryable');
+    }
+    if (this.channel) {
+      this.channel.ack(message);
+      // A delivery disposition, not a logical notification outcome.
+      recordRabbit('processed');
+    }
+  }
+
+  private requeue(message: ConsumeMessage): void {
+    reportTelemetry('ERROR', 'rabbit.notification.publish_failed');
+    if (this.channel) {
+      this.channel.nack(message, false, true);
+      recordRabbit('requeued');
     }
   }
 
@@ -826,15 +839,15 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
     message: ConsumeMessage,
     reason: string,
   ): Promise<void> {
-    this.logger.error(`Evento RabbitMQ rechazado: ${reason}`);
+    reportTelemetry('ERROR', 'rabbit.notification.malformed');
     try {
       await this.publishToDeadLetterExchange(message, {
         'x-failure-reason': reason,
       });
+      recordRabbit('malformed');
       this.channel?.ack(message);
-    } catch (error) {
-      this.logger.error('No se pudo preservar el evento inválido en la cola de fallos.');
-      this.channel?.nack(message, false, true);
+    } catch {
+      this.requeue(message);
     }
   }
 
@@ -865,26 +878,20 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
         await this.publishToQueue(retryQueue, message, {
           'x-notification-retry-count': nextRetryCount,
         });
-        this.logger.warn(
-          `Evento ${eventId} programado para reintento ${nextRetryCount}/${this.maxRetries} en ${retryDelayMs} ms en ${retryQueue}: ${reason}`,
-        );
+        recordRabbit('retry');
+        reportTelemetry('WARN', 'rabbit.notification.retry_scheduled');
       } else {
         await this.publishToDeadLetterExchange(message, {
           'x-notification-retry-count': retryCount,
           'x-failure-reason': reason,
         });
         await this.notificationsService.markFailed(eventId, reason);
-        this.logger.error(
-          `Evento ${eventId} agotó ${this.maxRetries} reintentos; quedó en ${this.failedQueue}`,
-        );
+        recordRabbit('failed');
+        reportTelemetry('ERROR', 'rabbit.notification.retries_exhausted');
       }
       this.channel?.ack(message);
-    } catch (error) {
-      const details = error instanceof Error ? error.message : String(error);
-      this.logger.error(
-        `No se pudo guardar el reintento del evento ${eventId}: ${details}`,
-      );
-      this.channel?.nack(message, false, true);
+    } catch {
+      this.requeue(message);
     }
   }
 
@@ -920,10 +927,7 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
       contentEncoding: message.properties.contentEncoding,
       correlationId: message.properties.correlationId,
       messageId: message.properties.messageId,
-      headers: {
-        ...message.properties.headers,
-        ...additionalHeaders,
-      },
+      headers: this.getPublishHeaders(message, additionalHeaders),
     });
     await this.channel.waitForConfirms();
   }
@@ -945,13 +949,22 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
         contentEncoding: message.properties.contentEncoding,
         correlationId: message.properties.correlationId,
         messageId: message.properties.messageId,
-        headers: {
-          ...message.properties.headers,
-          ...additionalHeaders,
-        },
+        headers: this.getPublishHeaders(message, additionalHeaders),
       },
     );
     await this.channel.waitForConfirms();
+  }
+
+  private getPublishHeaders(
+    message: ConsumeMessage,
+    additionalHeaders: Record<string, string | number>,
+  ) {
+    const { traceparent } = getTraceHeaders();
+    return {
+      ...message.properties.headers,
+      ...additionalHeaders,
+      ...(traceparent ? { traceparent } : {}),
+    };
   }
 
   private getRetryDelayMs(retryAttempt: number): number {

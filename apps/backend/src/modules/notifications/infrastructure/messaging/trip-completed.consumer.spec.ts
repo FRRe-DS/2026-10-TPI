@@ -3,6 +3,14 @@ import * as amqp from 'amqplib';
 import { NotificationsService } from '../../application/notifications.service';
 import { IssueReceiptUseCase } from '../../../documents/application/use-cases/issue-receipt.use-case';
 import { TripCompletedConsumer } from './trip-completed.consumer';
+import { getTraceHeaders, recordRabbit, traceOperation } from '../../../../observability/telemetry';
+
+jest.mock('../../../../observability/telemetry', () => ({
+  getTraceHeaders: jest.fn().mockReturnValue({}),
+  recordRabbit: jest.fn(),
+  reportTelemetry: jest.fn(),
+  traceOperation: jest.fn((_name, operation) => operation()),
+}));
 
 describe('TripCompletedConsumer', () => {
   const rabbitVariables = [
@@ -60,6 +68,7 @@ describe('TripCompletedConsumer', () => {
     }) as ConsumeMessage;
 
   beforeEach(() => {
+    jest.clearAllMocks();
     originalEnvironment = Object.fromEntries(
       rabbitVariables.map((name) => [name, process.env[name]]),
     );
@@ -295,6 +304,58 @@ describe('TripCompletedConsumer', () => {
     expect(ack).toHaveBeenCalledWith(message);
   });
 
+  it('counts confirmed DLQ publications and propagates only the active trace header', async () => {
+    await consumer.onModuleInit();
+    const message = makeMessage({ eventType: 'trip.started' });
+    const incoming = '00-0123456789abcdef0123456789abcdef-0123456789abcdef-01';
+    const outgoing = '00-0123456789abcdef0123456789abcdef-0011223344556677-01';
+    const originalHeaders = { traceparent: incoming, baggage: 'existing=value', 'x-existing': 1 };
+    message.properties.headers = originalHeaders;
+    message.properties.correlationId = 'flow-1';
+    jest.mocked(getTraceHeaders).mockReturnValueOnce({ traceparent: outgoing });
+    let confirm!: () => void;
+    waitForConfirms.mockReturnValueOnce(new Promise<void>(resolve => { confirm = resolve; }));
+
+    messageHandler(message);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(traceOperation).toHaveBeenCalledWith('rabbit.notification.consume', expect.any(Function), {
+      consumer: true, traceparent: incoming,
+    });
+    expect(publish).toHaveBeenCalledWith('notifications.dlx', 'notifications.failed', message.content,
+      expect.objectContaining({ correlationId: 'flow-1', headers: {
+        ...originalHeaders,
+        traceparent: outgoing,
+        'x-failure-reason': 'el payload no cumple un contrato canónico de viajes o reservas',
+      } }));
+    expect(message.properties.headers).toEqual({
+      traceparent: incoming, baggage: 'existing=value', 'x-existing': 1,
+    });
+    expect(recordRabbit).not.toHaveBeenCalled();
+    expect(ack).not.toHaveBeenCalled();
+    confirm();
+    await new Promise(resolve => setImmediate(resolve));
+    expect(recordRabbit).toHaveBeenCalledWith('malformed');
+    expect(ack).toHaveBeenCalledWith(message);
+    expect(nack).not.toHaveBeenCalled();
+  });
+
+  it('counts requeue but not DLQ when publication fails', async () => {
+    await consumer.onModuleInit();
+    waitForConfirms.mockRejectedValueOnce(new Error('broker unavailable'));
+    const message = makeMessage({ eventType: 'trip.started' });
+
+    messageHandler(message);
+    await new Promise(resolve => setImmediate(resolve));
+
+    expect(recordRabbit).toHaveBeenCalledTimes(1);
+    expect(recordRabbit).toHaveBeenCalledWith('requeued');
+    expect(nack).toHaveBeenCalledWith(message, false, true);
+    expect(nack.mock.invocationCallOrder[0]).toBeLessThan(
+      jest.mocked(recordRabbit).mock.invocationCallOrder[0],
+    );
+    expect(ack).not.toHaveBeenCalled();
+  });
+
   it('moves malformed events to the durable failed queue', async () => {
     await consumer.onModuleInit();
     const message = makeMessage({ eventType: 'trip.started' });
@@ -327,6 +388,13 @@ describe('TripCompletedConsumer', () => {
     });
     await consumer.onModuleInit();
     const message = makeMessage(tripCompletedEvent);
+    const incoming = '00-0123456789abcdef0123456789abcdef-0123456789abcdef-01';
+    const outgoing = '00-0123456789abcdef0123456789abcdef-0011223344556677-01';
+    message.properties.headers = { traceparent: incoming, 'x-existing': 1 };
+    message.properties.correlationId = 'flow-1';
+    jest.mocked(getTraceHeaders).mockReturnValueOnce({ traceparent: outgoing });
+    let confirm!: () => void;
+    waitForConfirms.mockReturnValueOnce(new Promise<void>((resolve) => { confirm = resolve; }));
 
     messageHandler(message);
     await new Promise((resolve) => setImmediate(resolve));
@@ -335,12 +403,24 @@ describe('TripCompletedConsumer', () => {
       'notifications.retry',
       message.content,
       expect.objectContaining({
-        headers: expect.objectContaining({
+        correlationId: 'flow-1',
+        headers: {
+          traceparent: outgoing,
+          'x-existing': 1,
           'x-notification-retry-count': 1,
-        }),
+        },
       }),
     );
+    expect(message.properties.headers).toEqual({ traceparent: incoming, 'x-existing': 1 });
+    expect(sendToQueue.mock.calls[0][2]).not.toHaveProperty('mandatory');
     expect(waitForConfirms).toHaveBeenCalled();
+    expect(recordRabbit).not.toHaveBeenCalled();
+    expect(ack).not.toHaveBeenCalled();
+
+    confirm();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(recordRabbit).toHaveBeenCalledTimes(1);
+    expect(recordRabbit).toHaveBeenCalledWith('retry');
     expect(ack).toHaveBeenCalledWith(message);
     expect(nack).not.toHaveBeenCalled();
   });
@@ -365,6 +445,8 @@ describe('TripCompletedConsumer', () => {
       } as ConsumeMessage;
     });
 
+    let finishMarkFailed!: () => void;
+    markFailed.mockReturnValueOnce(new Promise<void>((resolve) => { finishMarkFailed = resolve; }));
     for (const message of messages) {
       messageHandler(message);
       await new Promise((resolve) => setImmediate(resolve));
@@ -424,10 +506,17 @@ describe('TripCompletedConsumer', () => {
     expect(waitForConfirms.mock.invocationCallOrder[3]).toBeLessThan(
       markFailed.mock.invocationCallOrder[0],
     );
-    expect(markFailed.mock.invocationCallOrder[0]).toBeLessThan(
-      ack.mock.invocationCallOrder[3],
-    );
+    expect(publish.mock.calls[0][3]).not.toHaveProperty('mandatory');
+    expect(recordRabbit).not.toHaveBeenCalledWith('failed');
+    expect(ack).not.toHaveBeenCalledWith(messages[3]);
+
+    finishMarkFailed();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(jest.mocked(recordRabbit).mock.calls).toEqual([
+      ['retry'], ['retry'], ['retry'], ['failed'],
+    ]);
     expect(ack).toHaveBeenCalledTimes(4);
+    expect(ack).toHaveBeenLastCalledWith(messages[3]);
   });
 
   it('processes another event while the failed event waits in its retry queue', async () => {
@@ -475,6 +564,10 @@ describe('TripCompletedConsumer', () => {
     );
     expect(ack).toHaveBeenCalledWith(failedMessage);
     expect(ack).toHaveBeenCalledWith(nextMessage);
+    expect(jest.mocked(recordRabbit).mock.calls).toEqual([['retry'], ['processed']]);
+    expect(ack.mock.invocationCallOrder[1]).toBeLessThan(
+      jest.mocked(recordRabbit).mock.invocationCallOrder[1],
+    );
   });
 
   it('doubles the delay for each subsequent retry attempt', async () => {

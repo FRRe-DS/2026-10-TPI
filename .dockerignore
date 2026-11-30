@@ -9,4 +9,6 @@ dist
 .env
 .env.*
 !.env.example
+observability/.private/
+observability/.env.grafana
 coverage

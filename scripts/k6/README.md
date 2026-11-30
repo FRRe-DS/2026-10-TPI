@@ -33,6 +33,22 @@ k6 run --vus 1 --iterations 1 scripts/k6/mixed.js
 k6 run -e PERF_VUS=50 scripts/k6/mixed.js
 ```
 
+## Corré la campaña combinada contra M8 local y guardá los resultados
+
+```bash
+python3 scripts/k6/run_suite.py
+```
+
+Con las credenciales de prueba de M8 configuradas, el comando corre `mixed.js` en cuatro procesos sucesivos: **50 → 100 → 500 → 1000 VUs**. No pasés VUs, iteraciones ni tiempos: cada nivel usa **10 s de subida, 45 s de meseta y 10 s de bajada**; se ignoran los ajustes de carga heredados. Si configuraste solo parte de las credenciales, el comando indica qué falta y no inicia la carga.
+
+- Antes de correrlo, exportá `BASE_URL` explícitamente (por ejemplo, `http://127.0.0.1:3000`) y cargá las credenciales de `mixed.js` descriptas arriba. `BASE_URL` debe ser un origen HTTP(S) de loopback sin ruta ni credenciales; `localhost` se fija a `127.0.0.1`.
+- Usá una API local aislada, una base descartable y Mailpit u otro SMTP de prueba. No uses un proxy o túnel local hacia producción o un entorno compartido ni dirijas la carga fuera de tu equipo.
+- Para adjuntar CPU (%) y memoria (bytes) por contenedor, y ambos contadores de resultados de M8, configurá el [datasource de lectura](#sumá-evidencia-de-prometheus-o-grafana-cloud-al-informe) y etiquetas exclusivas de tu entorno de prueba (`K6_COMPOSE_PROJECT`, `K6_OTEL_SERVICE_NAME`). La consulta HTTPS opcional de telemetría es independiente de la carga. Con el datasource configurado, el runner espera 65 s tras cada nivel por la exportación.
+
+El informe se guarda en **`k6-mixed-<UTC>-<sufijo>/report.json`** dentro del directorio actual, sin sobrescribir otra campaña. El JSON se actualiza de forma atómica al terminar cada nivel: registra la ventana UTC, intentos/s, éxitos/s, errores HTTP (%), latencia HTTP (promedio, mediana, p90, p95, p99) en meseta y el porcentaje de viajes completos en toda la corrida. Compará el p95, los éxitos/s y los puntos porcentuales de error contra 50 VUs (`delta_vs_50`) y leé esos cambios junto con CPU, memoria y los contadores para evaluar degradación. El informe no atribuye cuellos de botella ni exige sostener 1000 VUs sin degradación.
+
+La salida es **0** con evidencia completa y **1** si falta alguna medición (`partial`) o si k6 no termina correctamente (`failed`, se detiene la campaña). Los datos faltantes no se reemplazan con ceros. Un nivel con 100 % de errores HTTP no detiene la campaña si k6 terminó normalmente. La configuración de carga inválida sale con **2** antes de crear el informe o enviar tráfico; `Ctrl+C` sale con **130** y conserva los niveles ya guardados.
+
 ## Corré k6 sin Docker
 
 Sí: con k6 instalado en tu máquina y la API ya levantada, usá `k6 run scripts/k6/qr.js`, no `k6 script.sh`. k6 ejecuta el `.js`; si armás un `.sh` para lanzar el comando, corré ese archivo con `bash`. Para QR, exportá `ACCESS_TOKEN` (rol `CLIENTE`, sin `Bearer`) y `CLIENT_ID` (el `sub` del token). Para `notifications.js`, usá un token de `OPERADOR` y exportá `RECIPIENT_ID`.

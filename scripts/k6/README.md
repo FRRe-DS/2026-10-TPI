@@ -2,7 +2,62 @@
 
 Estos scripts adaptan los [escenarios del Grupo 7](https://github.com/FRRe-DS/2026-07-TPI/tree/aad193682897c740e7e54c1ebcb297267fc61b5a/scripts/k6) a la API de M8. `qr.js` crea un QR para un viaje distinto en cada iteración y espera HTTP **201**. `notifications.js` envía una notificación por email con una clave de idempotencia nueva y espera HTTP **202** (aceptada para procesamiento, no entregada).
 
-## Smoke con Docker Compose
+## Corré k6 sin Docker
+
+Sí: con k6 instalado en tu máquina y la API ya levantada, usá `k6 run scripts/k6/qr.js`, no `k6 script.sh`. k6 ejecuta el `.js`; si armás un `.sh` para lanzar el comando, corré ese archivo con `bash`. Para QR, exportá `ACCESS_TOKEN` (rol `CLIENTE`, sin `Bearer`) y `CLIENT_ID` (el `sub` del token). Para `notifications.js`, usá un token de `OPERADOR` y exportá `RECIPIENT_ID`.
+
+```bash
+k6 run scripts/k6/qr.js
+# Informe de carga con Python 3 y k6 en PATH:
+python3 scripts/k6/run.py qr 50 --report qr-50.json
+```
+
+El runner no levanta Docker ni la API. `BASE_URL` por defecto es `http://localhost:3000`; cambiala si tu API ya corre en otro puerto o dirección. **Usá una base de prueba, datos sintéticos y Mailpit u otro destino SMTP de prueba.** QR puede guardar datos y el escenario de notificaciones puede terminar en envíos de correo. No lances carga contra producción ni contra un entorno compartido.
+
+Para comparar **50, 100, 500 y 1000 VUs**, corré el mismo escenario por separado, un nivel a la vez, con un nombre de informe nuevo en cada corrida. El runner también admite `notifications` en lugar de `qr`. Conserva el perfil de **10/45/10 s** (subida/meseta/bajada); los `PERF_*_SECONDS` de abajo lo ajustan. Si omitís `--report`, genera un nombre con timestamp UTC en el directorio actual; no sobrescribe informes existentes.
+
+El JSON registra la ventana UTC, el nivel y las duraciones. En la terminal y el JSON vas a ver el total de solicitudes con inicio en meseta y con resultado registrado, los intentos/s y éxitos/s (ambos divididos por los segundos de meseta), el porcentaje de errores según el estado HTTP esperado y la latencia HTTP en ms (promedio, mediana, p90, p95, p99, incluidos los errores). Sin muestras, los valores no medidos quedan en `null`. Para notificaciones, un HTTP 202 mide aceptación de la solicitud, no entrega del correo.
+
+### Sumá evidencia de Prometheus o Grafana Cloud al informe
+
+Conectá la API al Collector y, para CPU y memoria de Compose, arrancá también [el exportador de recursos](../../docs/OBSERVABILITY.md#medir-los-contenedores-desde-el-host). Configurá las variables de entorno antes de correr `run.py`:
+
+| Variable | Valor |
+| --- | --- |
+| `K6_PROMETHEUS_URL` | URL base HTTPS de la API Prometheus de confianza (incluí `/prometheus` si forma parte de la URL; no agregues `/api/v1/query_range`). |
+| `K6_PROMETHEUS_USER`, `K6_PROMETHEUS_TOKEN` | Usuario del datasource y token **solo de lectura** (`metrics:read` en Grafana Cloud). Cargalos desde tu gestor de secretos, no en el comando ni en el repo; no uses el token del Collector ni `ACCESS_TOKEN`. |
+| `K6_COMPOSE_PROJECT` | Nombre exacto del proyecto Compose para CPU (%) y memoria (bytes) por contenedor. Sin este dato, o si la API corre nativa sin ese exportador, no hay evidencia de recursos en el informe. |
+| `K6_OTEL_SERVICE_NAME` | `service_name` del backend, por defecto `m8-backend`. Usá etiquetas que distingan tu entorno de prueba. |
+
+Sin credenciales configuradas, el informe queda `partial` y el runner no espera ni hace consultas. Si las configurás, usa TLS, no sigue redirecciones y espera 65 s después de k6 por el ciclo de exportación (~60 s). El JSON guarda la CPU y la memoria durante la corrida, y los contadores **acumulados** de QR por `outcome` o de notificaciones por `outcome` y `retried`, hasta 65 s después. Son series separadas de k6, con timestamps Unix en segundos y cantidad de puntos observados/esperados en una grilla de 5 s. Los puntos pueden repetir la última muestra reciente: cobertura no significa una muestra nueva cada 5 s ni prueba que los cambios se deban a esta corrida. Ausencia de serie no es cero. Una primera operación puede recién crear la serie; consultá [qué cuenta cada instrumento](../../docs/OBSERVABILITY.md#2-consultas-y-significado-de-las-tasas), en particular la diferencia entre envíos directos y procesamiento por RabbitMQ.
+
+## Probá contra el entorno de desarrollo
+
+Con el backend y el Collector ya levantados según la [guía de observabilidad](../../docs/OBSERVABILITY.md#conectar-el-backend), usá `compose.dev.yml` para correr solo k6. El flujo es **k6 → backend → Collector → Grafana Cloud**: k6 muestra sus propios resultados en la terminal; lo que se exporta a Grafana es la telemetría del backend.
+
+Desde la raíz del repo, usá el nombre de la red existente del backend, no la red del Collector. Si tu checkout se llama `2026-10-TPI` y usás el nombre de proyecto predeterminado, la red es `2026-10-tpi_m8_internal_net`. Si usaste `-p`, `COMPOSE_PROJECT_NAME` u otro nombre de carpeta, reemplazá el prefijo por el nombre real del proyecto (por ejemplo, `m8-demo_m8_internal_net`). k6 resuelve el alias `backend` dentro de esa red y apunta a `http://backend:3000`. No crea ni borra la red ni levanta el resto del stack.
+
+```bash
+export M8_DEV_NETWORK=2026-10-tpi_m8_internal_net
+k6dev() { docker compose --env-file /dev/null -f scripts/k6/compose.dev.yml -p m8-k6-dev "$@"; }
+k6dev build k6
+```
+
+**Antes de correr los POST:** QR puede guardar datos en la base de desarrollo y notificaciones puede terminar en un envío SMTP. Confirmá que la base sea de prueba y que SMTP apunte a Mailpit (u otro sumidero de prueba), no a un proveedor real. Usá datos sintéticos y arrancá con **1 VU y 1 iteración**. Para carga, preferí el [stack aislado](#smoke-aislado-con-docker-compose).
+
+Definí `K6_QR_TOKEN` y `K6_NOTIFICATION_TOKEN` con tokens de prueba de ese entorno, sin el prefijo `Bearer`. Para QR, usá un token con rol `CLIENTE` y un `CLIENT_ID` que coincida con su `sub`; para notificaciones, usá un token con rol `OPERADOR` y un destinatario de prueba. Pasá cada token como `ACCESS_TOKEN`, no como credencial de Grafana:
+
+```bash
+export CLIENT_ID=k6-test-client RECIPIENT_ID=k6@example.invalid
+ACCESS_TOKEN="$K6_QR_TOKEN" k6dev run --rm -T -e ACCESS_TOKEN -e CLIENT_ID \
+  k6 run --vus 1 --iterations 1 qr.js
+ACCESS_TOKEN="$K6_NOTIFICATION_TOKEN" k6dev run --rm -T -e ACCESS_TOKEN -e RECIPIENT_ID \
+  k6 run --vus 1 --iterations 1 notifications.js
+```
+
+El runner se elimina al terminar (`--rm`); no hace falta bajar el entorno de desarrollo. En Grafana Explore, consultá [las métricas del backend](../../docs/OBSERVABILITY.md#2-consultas-y-significado-de-las-tasas), por ejemplo `m8_http_requests_total` por `http_route` (como `/api/v1/documents/qr/generate`), o seguí [el ejemplo de QR y HTTP](../../docs/OBSERVABILITY.md#qr-y-http) para correlacionar trazas y logs.
+
+## Smoke aislado con Docker Compose
 
 Desde la raíz del repositorio, en Bash y con `docker compose` que admita `up --wait`, levantá un proyecto descartable. El stack usa una red interna sin puertos publicados, una base nueva y Mailpit en lugar de un servidor de correo real. No uses credenciales reales ni apuntes las pruebas a producción o a un entorno compartido.
 
@@ -65,7 +120,7 @@ Los dos smokes también pasaron y Mailpit recibió el correo de prueba. El perfi
 
 ## Cierre
 
-Bajá únicamente el proyecto de prueba creado en esta terminal. `--volumes` elimina sus datos descartables.
+En el modo aislado, bajá únicamente el proyecto de prueba creado en esta terminal. `--volumes` elimina sus datos descartables.
 
 ```bash
 dc down --volumes
@@ -75,4 +130,5 @@ Para ejecutar las pruebas unitarias de los scripts sin levantar el stack:
 
 ```bash
 node --experimental-vm-modules --test scripts/k6/smoke.test.mjs
+python3 -B -m unittest discover -s scripts/k6 -v
 ```

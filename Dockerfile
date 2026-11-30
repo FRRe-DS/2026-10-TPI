@@ -49,6 +49,7 @@ COPY --from=builder /app/packages/contracts ./packages/contracts
 COPY --from=builder /app/apps/backend/package.json ./apps/backend/
 COPY --from=builder /app/apps/backend/dist ./apps/backend/dist
 COPY --from=builder /app/apps/backend/prisma ./apps/backend/prisma
+COPY --from=builder /app/apps/backend/node_modules ./apps/backend/node_modules
 
 # Ejecutar como usuario no privilegiado (buenas prácticas OCI / RNF-12)
 USER node

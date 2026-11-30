@@ -1,4 +1,4 @@
-"""Run the mixed k6 campaign against local M8."""
+"""Run the mixed k6 campaign against local M8 or a disposable loopback simulator."""
 
 import argparse
 from datetime import datetime, timezone
@@ -7,10 +7,12 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
 
 import run
+from simulated_api import measure_simulation
 
 
 LEVELS = (50, 100, 500, 1000)
@@ -85,15 +87,22 @@ def journey_percent(metrics):
     return 100 * value if type(value) in (int, float) and 0 <= value <= 1 else None
 
 
-def collect_level(vus, env):
+def collect_level(vus, env, *, simulate=False):
+    def execute(credentials):
+        return run.run_k6("mixed", {**env, **credentials, "PERF_VUS": str(vus)}, sum(run.DURATIONS.values()) + 30)
+
     started = datetime.now(timezone.utc)
-    code, metrics = run.run_k6("mixed", {**env, "PERF_VUS": str(vus)}, sum(run.DURATIONS.values()) + 30)
+    if simulate:
+        (code, metrics), evidence = measure_simulation(vus, execute)
+    else:
+        code, metrics = execute({})
     finished = datetime.now(timezone.utc)
-    protected = tuple(env[key] for key in run.MIXED_TOKENS if key in env) + tuple(
-        client["token"].strip() for client in json.loads(env.get("K6_CLIENT_POOL", "[]")))
-    evidence = (run.telemetry("mixed", os.environ, int(started.timestamp()), int(finished.timestamp()),
-                              additional_protected=protected)
-                if code == 0 else {"status": "not_collected"})
+    if not simulate:
+        protected = tuple(env[key] for key in run.MIXED_TOKENS if key in env) + tuple(
+            client["token"].strip() for client in json.loads(env.get("K6_CLIENT_POOL", "[]")))
+        evidence = (run.telemetry("mixed", os.environ, int(started.timestamp()), int(finished.timestamp()),
+                                  additional_protected=protected)
+                    if code == 0 else {"status": "not_collected"})
     if code != 0:
         metrics = None
     plateau = run.plateau_report(metrics, run.DURATIONS["steady"])
@@ -122,27 +131,58 @@ def compare(plateau, baseline):
     }
 
 
+def run_local_smoke():
+    print("Local smoke only (simulated API; no M8 performance report).", flush=True)
+    env = {key: os.environ[key] for key in ("PATH",) if key in os.environ}
+    try:
+        return subprocess.run(
+            [sys.executable, "-B", str(Path(__file__).with_name("smoke_local.py").resolve())],
+            env=env, timeout=20,
+        ).returncode
+    except (OSError, subprocess.TimeoutExpired):
+        print("Could not complete the simulated smoke test.", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.parse_args(argv)
-    return run_campaign(app_environment(parser))
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--simulate", action="store_true", help="Run all four levels against a disposable simulated API (default without M8 identity variables)")
+    modes.add_argument("--smoke", action="store_true", help="Run one simulated journey without a campaign report")
+    args = parser.parse_args(argv)
+    if args.smoke:
+        return run_local_smoke()
+    identity_keys = ("CLIENT_ID", "K6_CLIENT_POOL", *run.MIXED_TOKENS)
+    simulate = args.simulate or not any(key in os.environ for key in identity_keys)
+    if simulate:
+        env = {"PATH": os.environ["PATH"]} if "PATH" in os.environ else {}
+        env.update(timing_environment())
+        print("Local simulation (no M8, Grafana, Docker or email).", flush=True)
+    else:
+        env = app_environment(parser)
+    return run_campaign(env, simulate=simulate)
 
 
-def run_campaign(env):
+def run_campaign(env, *, simulate):
     started = datetime.now(timezone.utc)
     report = {
         "scenario": "mixed", "status": "in_progress", "levels_vus": LEVELS,
         "durations_seconds": run.DURATIONS, "window_utc": {"started_at": started.isoformat(), "finished_at": None},
         "levels": [],
     }
+    if simulate:
+        report["mode"] = "simulation"
+    prefix = "k6-mixed-simulated" if simulate else "k6-mixed"
     try:
-        directory = Path(tempfile.mkdtemp(prefix=f"k6-mixed-{started:%Y%m%dT%H%M%SZ}-", dir="."))
+        directory = Path(tempfile.mkdtemp(prefix=f"{prefix}-{started:%Y%m%dT%H%M%SZ}-", dir="."))
         path = directory / "report.json"
         save_report(path, report)
         print(f"Campaign report: {path}", flush=True)
         try:
             for vus in LEVELS:
-                level = collect_level(vus, env)
+                level = collect_level(vus, env, simulate=simulate)
                 report["levels"].append(level)
                 level["delta_vs_50"] = compare(level["k6"]["plateau"], report["levels"][0]["k6"]["plateau"])
                 if level["status"] == "failed":

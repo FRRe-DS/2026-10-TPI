@@ -33,13 +33,30 @@ k6 run --vus 1 --iterations 1 scripts/k6/mixed.js
 k6 run -e PERF_VUS=50 scripts/k6/mixed.js
 ```
 
+## Simulá la campaña completa sin credenciales ni backend
+
+Con Python 3 y k6 instalados, corré desde la raíz del repo:
+
+```bash
+python3 scripts/k6/run_suite.py --simulate  # Fuerza la simulación aunque haya credenciales cargadas
+python3 scripts/k6/run_suite.py --smoke     # Una sola vuelta: 1 VU, 4 solicitudes, sin informe
+```
+
+Sin ninguna variable de identidad de `mixed.js`, `python3 scripts/k6/run_suite.py` también ejecuta la campaña simulada completa. k6 corre el flujo de cuatro pasos en **50 → 100 → 500 → 1000 VUs**, con **10 s de subida, 45 s de meseta y 10 s de bajada** por nivel (4 min 20 s de carga programada, más el arranque y el cierre de cada corrida).
+
+Cada nivel usa su propia API en memoria en `127.0.0.1`, en un puerto efímero, con identidades descartables. Se ignoran `BASE_URL`, las credenciales y los ajustes de carga heredados. La API de control de k6 conserva su configuración local predeterminada (`localhost:6565`). La simulación no usa M8, Docker, Grafana ni SMTP, y no envía ningún correo.
+
+Buscá **`k6-mixed-simulated-<UTC>-<sufijo>/report.json`** (`mode: "simulation"`). El informe se actualiza al terminar cada nivel e incluye p95, solicitudes/s y errores HTTP en meseta, viajes completos y deltas de p95, éxitos/s y error respecto de 50 VUs. También registra CPU media del proceso que aloja el simulador, RSS inicial y final en Linux, y los contadores de QR generados/validados y notificaciones aceptadas/consultadas. Los contadores abarcan todo el nivel. Si no se pudo medir un dato, queda en `null` y el informe queda `partial` si k6 terminó normalmente.
+
+**No es un benchmark de M8:** CPU, memoria y latencia reflejan este equipo y la API simulada, sin base de datos, proveedor de identidad, expiración real de QR, mensajería ni entrega de correo. `complete` significa que se pudieron medir todos los indicadores, no que se cumplan objetivos de rendimiento.
+
 ## Corré la campaña combinada contra M8 local y guardá los resultados
 
 ```bash
 python3 scripts/k6/run_suite.py
 ```
 
-Con las credenciales de prueba de M8 configuradas, el comando corre `mixed.js` en cuatro procesos sucesivos: **50 → 100 → 500 → 1000 VUs**. No pasés VUs, iteraciones ni tiempos: cada nivel usa **10 s de subida, 45 s de meseta y 10 s de bajada**; se ignoran los ajustes de carga heredados. Si configuraste solo parte de las credenciales, el comando indica qué falta y no inicia la carga.
+Con las credenciales de prueba de M8 configuradas, el mismo comando corre `mixed.js` en cuatro procesos sucesivos: **50 → 100 → 500 → 1000 VUs**. No pasés VUs, iteraciones ni tiempos: cada nivel usa **10 s de subida, 45 s de meseta y 10 s de bajada**; se ignoran los ajustes de carga heredados. Si configuraste solo parte de las credenciales, el comando indica qué falta y no inicia la carga.
 
 - Antes de correrlo, exportá `BASE_URL` explícitamente (por ejemplo, `http://127.0.0.1:3000`) y cargá las credenciales de `mixed.js` descriptas arriba. `BASE_URL` debe ser un origen HTTP(S) de loopback sin ruta ni credenciales; `localhost` se fija a `127.0.0.1`.
 - Usá una API local aislada, una base descartable y Mailpit u otro SMTP de prueba. No uses un proxy o túnel local hacia producción o un entorno compartido ni dirijas la carga fuera de tu equipo.

@@ -11,6 +11,10 @@
   },
   "include": [
     "src/simulator.ts",
-    "src/simulator.test.ts"
+    "src/simulator.test.ts",
+    "src/auth.ts",
+    "src/modules/tickets/types.ts",
+    "src/modules/tickets/ticketService.ts",
+    "src/modules/tickets/ticketService.test.ts"
   ]
 }

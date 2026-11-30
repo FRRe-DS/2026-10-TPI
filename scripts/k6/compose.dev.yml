@@ -1,0 +1,12 @@
+services:
+  k6:
+    build: .
+    environment:
+      BASE_URL: http://backend:3000
+    networks:
+      - m8_dev
+
+networks:
+  m8_dev:
+    external: true
+    name: ${M8_DEV_NETWORK:?Set M8_DEV_NETWORK to the existing M8 development Docker network name}

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 
+import keycloak
 import run
 from simulated_api import measure_simulation
 
@@ -151,7 +152,14 @@ def main(argv=None):
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--simulate", action="store_true", help="Run all four levels against a disposable simulated API (default without M8 identity variables)")
     modes.add_argument("--smoke", action="store_true", help="Run one simulated journey without a campaign report")
+    modes.add_argument("--keycloak", action="store_true", help="Provision local Keycloak identities, verify one M8 journey, then run all four levels")
+    modes.add_argument("--keycloak-smoke", action="store_true", help="Provision local Keycloak identities and verify one M8 journey without load")
     args = parser.parse_args(argv)
+    if args.keycloak or args.keycloak_smoke:
+        secret = os.environ.get("K6_KEYCLOAK_ADMIN_SECRET", "").strip()
+        if not secret:
+            parser.error("K6_KEYCLOAK_ADMIN_SECRET must be set for the local Keycloak modes")
+        return run_with_keycloak(secret, smoke_only=args.keycloak_smoke)
     if args.smoke:
         return run_local_smoke()
     identity_keys = ("CLIENT_ID", "K6_CLIENT_POOL", *run.MIXED_TOKENS)
@@ -163,6 +171,28 @@ def main(argv=None):
     else:
         env = app_environment(parser)
     return run_campaign(env, simulate=simulate)
+
+
+def run_with_keycloak(secret, *, smoke_only):
+    env = {key: os.environ[key] for key in ("PATH",) if key in os.environ}
+    env["BASE_URL"] = "http://127.0.0.1:3000"
+    try:
+        with keycloak.identities(secret) as credentials:
+            env.update(credentials)
+            print("Local M8 smoke with Keycloak identities (1 VU, 1 iteration).", flush=True)
+            code, _ = run.run_k6("mixed", env, 45)
+            if code != 0:
+                print("M8 smoke failed; no load started. Check M8, Mailpit and k6.", file=sys.stderr)
+                return code or 1
+            if smoke_only:
+                print("M8 smoke passed.")
+                return 0
+            return run_campaign({**env, **timing_environment()}, simulate=False)
+    except keycloak.KeycloakError as exc:
+        print(f"Local Keycloak setup failed: {exc}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
 
 
 def run_campaign(env, *, simulate):

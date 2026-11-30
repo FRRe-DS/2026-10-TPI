@@ -18,7 +18,7 @@ Exportá `K6_SERVICE_TOKEN` (rol `SERVICIO`) y `K6_NOTIFICATION_TOKEN` (rol `OPE
 - **Un pasajero:** exportá `K6_QR_TOKEN` (rol `CLIENTE`) y `CLIENT_ID`, igual al `sub` del token. Todos los VUs comparten esa identidad de prueba.
 - **Varios pasajeros:** cargá `K6_CLIENT_POOL` desde tu gestor de secretos. Es un JSON con esta forma: `[{"clientId":"pasajero-de-prueba","token":"<token de CLIENTE>"}]`. Cada VU conserva el mismo pasajero en sus iteraciones; si hay más VUs que pasajeros, se reutiliza el conjunto en orden. El pool reemplaza `CLIENT_ID` y `K6_QR_TOKEN`; en `run_suite.py` tiene un límite de 64 KiB.
 
-Usá tokens emitidos por un proveedor de identidad de prueba. El runner no crea ni revoca cuentas. No guardes los tokens en Git ni los pases como argumentos. Usá `BASE_URL` si tu API de prueba no está en `http://localhost:3000`.
+En modo manual, usá tokens emitidos por un proveedor de identidad de prueba: el runner no crea ni revoca esas cuentas. Para crearlas automáticamente, usá el [modo Keycloak local](#corré-la-campaña-con-identidades-temporales-de-keycloak). No guardes los tokens en Git ni los pases como argumentos. Usá `BASE_URL` si tu API de prueba no está en `http://localhost:3000`.
 
 **El script escribe datos reales en la base a la que apunta.** Usá una base de desarrollo descartable y solo Mailpit u otro SMTP de prueba. No lo corras contra producción ni un entorno compartido.
 
@@ -49,6 +49,36 @@ Cada nivel usa su propia API en memoria en `127.0.0.1`, en un puerto efímero, c
 Buscá **`k6-mixed-simulated-<UTC>-<sufijo>/report.json`** (`mode: "simulation"`). El informe se actualiza al terminar cada nivel e incluye p95, solicitudes/s y errores HTTP en meseta, viajes completos y deltas de p95, éxitos/s y error respecto de 50 VUs. También registra CPU media del proceso que aloja el simulador, RSS inicial y final en Linux, y los contadores de QR generados/validados y notificaciones aceptadas/consultadas. Los contadores abarcan todo el nivel. Si no se pudo medir un dato, queda en `null` y el informe queda `partial` si k6 terminó normalmente.
 
 **No es un benchmark de M8:** CPU, memoria y latencia reflejan este equipo y la API simulada, sin base de datos, proveedor de identidad, expiración real de QR, mensajería ni entrega de correo. `complete` significa que se pudieron medir todos los indicadores, no que se cumplan objetivos de rendimiento.
+
+## Corré la campaña con identidades temporales de Keycloak
+
+Usá Keycloak **dedicado a pruebas** en `127.0.0.1:8080` y un M8 descartable con Mailpit en `127.0.0.1:3000`. Si alguno de esos puertos está ocupado, confirmá qué servicio lo usa antes de correr la suite. Desde la raíz, en Bash:
+
+```bash
+# Solo la primera vez: generá el secreto de bootstrap y guardalo en un gestor de secretos.
+export K6_KEYCLOAK_ADMIN_SECRET="$(openssl rand -hex 32)"
+KC_BOOTSTRAP_ADMIN_CLIENT_SECRET="$K6_KEYCLOAK_ADMIN_SECRET" \
+  docker run -d --name m8-k6-keycloak -p 127.0.0.1:8080:8080 \
+  -e KC_BOOTSTRAP_ADMIN_CLIENT_ID=m8-k6-bootstrap -e KC_BOOTSTRAP_ADMIN_CLIENT_SECRET \
+  quay.io/keycloak/keycloak:26.8.1 start-dev
+
+# Levantá una base nueva y publicá solo la API de M8 en loopback.
+project="m8-k6-auth-$(date +%s)-$$"
+dc() { docker compose --env-file /dev/null -p "$project" -f scripts/k6/compose.yml -f scripts/k6/compose.keycloak.yml "$@"; }
+dc up -d --build --wait backend
+curl --fail --silent --show-error -o /dev/null \
+  http://127.0.0.1:8080/realms/master/.well-known/openid-configuration
+
+python3 -B scripts/k6/run_suite.py --keycloak-smoke  # 1 VU, 1 recorrido, sin informe
+python3 -B scripts/k6/run_suite.py --keycloak        # Smoke + 50, 100, 500 y 1000 VUs
+unset K6_KEYCLOAK_ADMIN_SECRET
+```
+
+Si ya tenés el contenedor de pruebas, arrancalo con `docker start m8-k6-keycloak` si está detenido y cargá el secreto original como `K6_KEYCLOAK_ADMIN_SECRET`. No generes uno nuevo para un contenedor existente. Esperá que responda el discovery OIDC antes de correr k6. Usá **k6 v1.8.3**, la versión con la que se verificaron los cuatro niveles; v1.1.0 se cerró con un error interno durante la prueba de 500 VUs.
+
+En cada corrida se crea un realm nuevo con dos usuarios (`CLIENTE`, `OPERADOR`) y una cuenta de servicio (`SERVICIO`). Keycloak emite los JWT antes de la carga; el login no forma parte de las métricas. Los VUs comparten las identidades y el runner intenta borrar el realm al salir. Los tokens y contraseñas no van al informe. Los dos modos apuntan a M8 en `127.0.0.1:3000` e ignoran `BASE_URL` y las credenciales manuales. Si falla el smoke, no empieza la carga. Sin telemetría configurada, el informe queda `partial` aunque se midan los cuatro niveles.
+
+Esto prueba el flujo con JWT emitidos por Keycloak. **M8 todavía no valida su firma, emisor ni audiencia**, así que un smoke exitoso no verifica esas garantías de autenticación.
 
 ## Corré la campaña combinada contra M8 local y guardá los resultados
 

@@ -2,6 +2,37 @@
 
 Estos scripts adaptan los [escenarios del Grupo 7](https://github.com/FRRe-DS/2026-07-TPI/tree/aad193682897c740e7e54c1ebcb297267fc61b5a/scripts/k6) a la API de M8. `qr.js` crea un QR para un viaje distinto en cada iteración y espera HTTP **201**. `notifications.js` envía una notificación por email con una clave de idempotencia nueva y espera HTTP **202** (aceptada para procesamiento, no entregada).
 
+## Probá el flujo combinado con `mixed.js`
+
+Cada VU repite cuatro pasos para un viaje nuevo:
+
+1. **CLIENTE** crea un QR de 30 segundos (`201`) y toma el token de la respuesta.
+2. **SERVICIO** valida ese token una vez para el mismo viaje (`200`, `valido: true`).
+3. **OPERADOR** solicita una notificación por email para ese viaje (`202`) y toma su ID.
+4. **OPERADOR** consulta la notificación por ID (`200`) y verifica que corresponda al viaje.
+
+Si falla un paso, el VU no hace los siguientes. Siempre espera un segundo antes de repetir. `journey_completed` mide qué proporción completó los cuatro pasos. Un `202` confirma aceptación, no entrega del correo.
+
+Exportá `K6_SERVICE_TOKEN` (rol `SERVICIO`) y `K6_NOTIFICATION_TOKEN` (rol `OPERADOR`) sin el prefijo `Bearer`. Para los pasajeros hay dos opciones:
+
+- **Un pasajero:** exportá `K6_QR_TOKEN` (rol `CLIENTE`) y `CLIENT_ID`, igual al `sub` del token. Todos los VUs comparten esa identidad de prueba.
+- **Varios pasajeros:** cargá `K6_CLIENT_POOL` desde tu gestor de secretos. Es un JSON con esta forma: `[{"clientId":"pasajero-de-prueba","token":"<token de CLIENTE>"}]`. Cada VU conserva el mismo pasajero en sus iteraciones; si hay más VUs que pasajeros, se reutiliza el conjunto en orden. El pool reemplaza `CLIENT_ID` y `K6_QR_TOKEN`; en `run_suite.py` tiene un límite de 64 KiB.
+
+Usá tokens emitidos por un proveedor de identidad de prueba. El runner no crea ni revoca cuentas. No guardes los tokens en Git ni los pases como argumentos. Usá `BASE_URL` si tu API de prueba no está en `http://localhost:3000`.
+
+**El script escribe datos reales en la base a la que apunta.** Usá una base de desarrollo descartable y solo Mailpit u otro SMTP de prueba. No lo corras contra producción ni un entorno compartido.
+
+Desde la raíz del repo, corré k6 nativo:
+
+```bash
+# Smoke: 1 VU, 1 iteración
+unset PERF_VUS
+k6 run --vus 1 --iterations 1 scripts/k6/mixed.js
+
+# Carga: perfil de subida, meseta y bajada
+k6 run -e PERF_VUS=50 scripts/k6/mixed.js
+```
+
 ## Corré k6 sin Docker
 
 Sí: con k6 instalado en tu máquina y la API ya levantada, usá `k6 run scripts/k6/qr.js`, no `k6 script.sh`. k6 ejecuta el `.js`; si armás un `.sh` para lanzar el comando, corré ese archivo con `bash`. Para QR, exportá `ACCESS_TOKEN` (rol `CLIENTE`, sin `Bearer`) y `CLIENT_ID` (el `sub` del token). Para `notifications.js`, usá un token de `OPERADOR` y exportá `RECIPIENT_ID`.

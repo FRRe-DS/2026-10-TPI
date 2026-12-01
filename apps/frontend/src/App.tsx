@@ -28,6 +28,14 @@ import { createSimulatorId, simulatorModules, trackSimulation } from './simulato
 import type { SimulationResult, SimulatorModule, SimulatorPayload } from './simulator';
 import { authenticatedFetch, getBearerToken, openAuthenticatedPdf } from './auth';
 import { TicketsBackoffice } from './modules/tickets/TicketsBackoffice';
+import { QRCodeSVG } from 'qrcode.react';
+import {
+  generateTripQr,
+  validateDriverQr,
+  type GeneratedQrState,
+  type QrValidationResult,
+  type QrVisualStatus,
+} from './qr-validator';
 
 const API_BASE = (import.meta as any).env?.VITE_API_BASE_URL || 'http://localhost:3000/api/v1';
 
@@ -67,13 +75,18 @@ export default function App() {
   const [resendResult, setResendResult] = useState<any>(null);
   const [resendLoading, setResendLoading] = useState(false);
 
-  // ─── QR (RF-8.3) ─────────────────────────────────────────────────────────────
+  // ─── QR (RF-8.3, RNF-15) ─────────────────────────────────────────────────────
   const [qrTripId, setQrTripId] = useState('trip-qr-3021');
   const [qrPassengerId, setQrPassengerId] = useState('usr-pax-88');
   const [qrTtlSeconds, setQrTtlSeconds] = useState(300);
-  const [generatedQr, setGeneratedQr] = useState<any>(null);
+  const [generatedQr, setGeneratedQr] = useState<GeneratedQrState | null>(null);
+  const [qrHistory, setQrHistory] = useState<GeneratedQrState[]>([]);
+  const [qrGenerateLoading, setQrGenerateLoading] = useState(false);
+  const [qrGenerateError, setQrGenerateError] = useState<string | null>(null);
+  const [qrSecondsLeft, setQrSecondsLeft] = useState<number | null>(null);
+  const [verifyTripId, setVerifyTripId] = useState('trip-qr-3021');
   const [verifyToken, setVerifyToken] = useState('');
-  const [verifyResult, setVerifyResult] = useState<any>(null);
+  const [verifyResult, setVerifyResult] = useState<QrValidationResult | null>(null);
   const [verifyLoading, setVerifyLoading] = useState(false);
 
   // ─── Simulador (M5, M6, M7, M9) ──────────────────────────────────────────────
@@ -319,51 +332,145 @@ export default function App() {
     }
   };
 
-  // ─── QR Code (RF-8.3, RNF-08) ────────────────────────────────────────────────
+  // ─── QR Code (RF-8.3, RNF-08, RNF-15) ────────────────────────────────────────
+  useEffect(() => {
+    if (!generatedQr?.expiraEn) {
+      setQrSecondsLeft(null);
+      return;
+    }
+
+    const updateCountdown = () => {
+      const remaining = Math.max(0, Math.ceil((new Date(generatedQr.expiraEn).getTime() - Date.now()) / 1000));
+      setQrSecondsLeft(remaining);
+      if (remaining === 0) {
+        setGeneratedQr((prev) => (prev && prev.estado === 'VIGENTE' ? { ...prev, estado: 'EXPIRADO' } : prev));
+        setQrHistory((prev) =>
+          prev.map((item) =>
+            item.token === generatedQr.token && item.estado === 'VIGENTE'
+              ? { ...item, estado: 'EXPIRADO' }
+              : item,
+          ),
+        );
+      }
+    };
+
+    updateCountdown();
+    const timer = window.setInterval(updateCountdown, 1000);
+    return () => window.clearInterval(timer);
+  }, [generatedQr?.token, generatedQr?.expiraEn]);
+
   const handleGenerateQr = async () => {
+    if (!qrTripId.trim() || !qrPassengerId.trim()) {
+      setQrGenerateError('Ingresá el ID del viaje y el ID del pasajero.');
+      return;
+    }
+    setQrGenerateLoading(true);
+    setQrGenerateError(null);
     setVerifyResult(null);
     try {
-      const res = await authenticatedFetch(API_BASE, `${API_BASE}/documents/qr/generate`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          tripId: qrTripId.trim(),
-          passengerId: qrPassengerId.trim(),
-          ttlSeconds: Number(qrTtlSeconds) || 300,
-        }),
+      const issued = await generateTripQr(API_BASE, {
+        viajeId: qrTripId,
+        clienteId: qrPassengerId,
+        validezSegundos: qrTtlSeconds,
       });
-      if (res.ok) {
-        const data = await res.json();
-        setGeneratedQr(data);
-        setVerifyToken(data.token);
-      }
-    } catch {
-      setVerifyResult({ valid: false, message: 'Error al solicitar generación de QR al backend.' });
+      setGeneratedQr(issued);
+      setQrHistory((prev) => [
+        issued,
+        ...prev
+          .map((item) =>
+            item.viajeId === issued.viajeId && item.estado === 'VIGENTE'
+              ? { ...item, estado: 'REEMPLAZADO' as const }
+              : item,
+          )
+          .slice(0, 5),
+      ]);
+      setVerifyTripId(issued.viajeId);
+      setVerifyToken(issued.token);
+    } catch (err: any) {
+      setQrGenerateError(err?.message || 'Error al solicitar generación de QR al backend.');
+    } finally {
+      setQrGenerateLoading(false);
     }
   };
 
   const handleVerifyQr = async () => {
-    if (!verifyToken.trim()) {
-      setVerifyResult({ valid: false, message: 'Por favor, ingresá un token de QR para verificar.' });
+    if (!verifyToken.trim() || !verifyTripId.trim()) {
+      setVerifyResult({
+        status: 'ERROR',
+        badgeLabel: 'Datos incompletos',
+        title: 'Falta token o ID de viaje',
+        detail: 'Ingresá tanto el ID del viaje del conductor como el token del QR escaneado.',
+      });
       return;
     }
     setVerifyLoading(true);
     try {
-      const res = await authenticatedFetch(API_BASE, `${API_BASE}/documents/qr/verify`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: verifyToken.trim(), tripId: qrTripId.trim() }),
+      const result = await validateDriverQr(API_BASE, {
+        token: verifyToken,
+        viajeId: verifyTripId,
       });
-      const data = await res.json();
-      if (res.ok && (data.valid || res.status === 200)) {
-        setVerifyResult({ valid: true, message: data.message || 'Código QR verificado y consumido exitosamente. Inicio de viaje habilitado.' });
-      } else {
-        setVerifyResult({ valid: false, message: data.message || `Código no válido (${res.status}).` });
+      setVerifyResult(result);
+
+      const scannedToken = verifyToken.trim();
+      const mappedPassStatus =
+        result.status === 'VALIDO' || result.status === 'YA_CONSUMIDO'
+          ? ('CONSUMIDO' as const)
+          : result.status === 'REEMPLAZADO'
+            ? ('REEMPLAZADO' as const)
+            : result.status === 'EXPIRADO'
+              ? ('EXPIRADO' as const)
+              : null;
+
+      if (mappedPassStatus) {
+        setGeneratedQr((prev) =>
+          prev && prev.token === scannedToken ? { ...prev, estado: mappedPassStatus } : prev,
+        );
+        setQrHistory((prev) =>
+          prev.map((item) =>
+            item.token === scannedToken ? { ...item, estado: mappedPassStatus } : item,
+          ),
+        );
       }
     } catch {
-      setVerifyResult({ valid: false, message: 'No se pudo conectar con el servidor backend.' });
+      setVerifyResult({
+        status: 'ERROR',
+        badgeLabel: 'Sin conexión',
+        title: 'Error de red',
+        detail: 'No se pudo conectar con el servidor backend en POST /api/v1/qr/validaciones.',
+      });
     } finally {
       setVerifyLoading(false);
+    }
+  };
+
+  const getQrVisualStyle = (status: QrVisualStatus) => {
+    switch (status) {
+      case 'VALIDO':
+        return {
+          color: '#10b981',
+          bg: 'rgba(16, 185, 129, 0.12)',
+          border: '#10b981',
+          badgeClass: 'badge-success',
+        };
+      case 'EXPIRADO':
+      case 'REEMPLAZADO':
+        return {
+          color: '#f59e0b',
+          bg: 'rgba(245, 158, 11, 0.12)',
+          border: '#f59e0b',
+          badgeClass: 'badge-warning',
+        };
+      case 'YA_CONSUMIDO':
+      case 'NO_ENCONTRADO':
+      case 'VIAJE_INVALIDO':
+      case 'ERROR':
+      default:
+        return {
+          color: '#ef4444',
+          bg: 'rgba(239, 68, 68, 0.12)',
+          border: '#ef4444',
+          badgeClass: 'badge-danger',
+        };
     }
   };
 
@@ -1246,98 +1353,337 @@ export default function App() {
             </div>
           )}
 
-          {/* ─── TAB: QR (RF-8.3, RNF-08) ──────────────────────────────────────── */}
+          {/* ─── TAB: QR (RF-8.3, RNF-08, RNF-15) ───────────────────────────────── */}
           {activeTab === 'qr' && (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 w-full min-w-0">
-              <div className="glass-card min-w-0">
-                <h3 style={{ marginBottom: '16px', fontSize: '18px' }}>Generar QR Temporal de Un Solo Uso (RF-8.3)</h3>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                  <div className="form-group">
-                    <label className="form-label">ID del Viaje Asignado</label>
-                    <input
-                      id="input-qr-trip"
-                      className="form-input"
-                      value={qrTripId}
-                      onChange={(e) => setQrTripId(e.target.value)}
-                    />
+            <div className="w-full min-w-0" style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: '24px' }}>
+                {/* ── PANEL PASAJERO: GENERACIÓN Y QR VECTORIAL ── */}
+                <div className="glass-card min-w-0">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', gap: '8px', flexWrap: 'wrap' }}>
+                    <h3 style={{ fontSize: '18px', margin: 0, display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <QrCode size={18} color="#6366f1" /> Pasajero: Código QR del Viaje
+                    </h3>
+                    <span className="badge badge-info">POST /api/v1/viajes/:viajeId/qr</span>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <p style={{ color: '#9ca3af', fontSize: '13px', marginBottom: '16px' }}>
+                    Genera el pase QR vectorial de un solo uso para mostrar al conductor al abordar. Si generás uno nuevo para el mismo viaje, el anterior pasa a estado <strong>Reemplazado</strong>.
+                  </p>
+
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                     <div className="form-group">
-                      <label className="form-label">ID del Pasajero</label>
+                      <label className="form-label">ID del Viaje (viajeId)</label>
                       <input
+                        id="input-qr-trip"
                         className="form-input"
-                        value={qrPassengerId}
-                        onChange={(e) => setQrPassengerId(e.target.value)}
+                        value={qrTripId}
+                        onChange={(e) => setQrTripId(e.target.value)}
                       />
                     </div>
-                    <div className="form-group">
-                      <label className="form-label">TTL en Segundos (Redis)</label>
-                      <input
-                        type="number"
-                        className="form-input"
-                        value={qrTtlSeconds}
-                        onChange={(e) => setQrTtlSeconds(Number(e.target.value))}
-                      />
-                    </div>
-                  </div>
-
-                  <button id="btn-generate-qr" className="btn btn-primary" onClick={handleGenerateQr}>
-                    <QrCode size={16} /> Generar Código QR
-                  </button>
-
-                  {generatedQr && (
-                    <div style={{ marginTop: '16px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px' }}>
-                      <div className="qr-preview-box">
-                        <img src={generatedQr.qrDataUrl} alt="QR Code" style={{ width: '180px', height: '180px' }} />
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                      <div className="form-group">
+                        <label className="form-label">ID del Cliente (clienteId)</label>
+                        <input
+                          id="input-qr-client"
+                          className="form-input"
+                          value={qrPassengerId}
+                          onChange={(e) => setQrPassengerId(e.target.value)}
+                        />
                       </div>
-                      <span style={{ fontSize: '12px', color: '#9ca3af', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                        <Clock size={14} /> Expira: {new Date(generatedQr.expiresAt).toLocaleTimeString()} (TTL: {generatedQr.ttlSeconds}s)
-                      </span>
-                      <code style={{ fontSize: '11px', background: 'rgba(0,0,0,0.3)', padding: '6px 12px', borderRadius: '6px' }}>
-                        Token: {generatedQr.token}
-                      </code>
+                      <div className="form-group">
+                        <label className="form-label">Validez TTL (segundos)</label>
+                        <input
+                          id="input-qr-ttl"
+                          type="number"
+                          min={5}
+                          className="form-input"
+                          value={qrTtlSeconds}
+                          onChange={(e) => setQrTtlSeconds(Number(e.target.value))}
+                        />
+                      </div>
                     </div>
-                  )}
-                </div>
-              </div>
 
-              <div className="glass-card min-w-0">
-                <h3 style={{ marginBottom: '16px', fontSize: '18px' }}>Escanear y Consumir QR (Conductor / RF-6.4)</h3>
-                <p style={{ color: '#9ca3af', fontSize: '13px', marginBottom: '14px' }}>
-                  El conductor escanea el código para habilitar el inicio del viaje. La verificación utiliza consumo atómico en Redis (RNF-08), por lo que solo puede validarse exitosamente una única vez.
-                </p>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                  <div className="form-group">
-                    <label className="form-label">Token del QR Escaneado</label>
-                    <input
-                      id="input-verify-token"
-                      className="form-input"
-                      placeholder="Token escaneado..."
-                      value={verifyToken}
-                      onChange={(e) => setVerifyToken(e.target.value)}
-                    />
-                  </div>
-                  <button id="btn-verify-qr" className="btn btn-secondary" onClick={handleVerifyQr} disabled={verifyLoading}>
-                    <ShieldCheck size={16} /> {verifyLoading ? 'Verificando...' : 'Verificar y Quemar Token (200 OK)'}
-                  </button>
-
-                  {verifyResult && (
-                    <div
-                      style={{
-                        marginTop: '16px',
-                        padding: '16px',
-                        borderRadius: '12px',
-                        background: verifyResult.valid ? 'rgba(16, 185, 129, 0.1)' : 'rgba(239, 68, 68, 0.1)',
-                        border: `1px solid ${verifyResult.valid ? '#10b981' : '#ef4444'}`,
-                      }}
+                    <button
+                      id="btn-generate-qr"
+                      className="btn btn-primary"
+                      onClick={handleGenerateQr}
+                      disabled={qrGenerateLoading}
                     >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: verifyResult.valid ? '#10b981' : '#ef4444', fontWeight: 600 }}>
-                        {verifyResult.valid ? <CheckCircle size={18} /> : <AlertTriangle size={18} />}
-                        {verifyResult.valid ? 'Verificación Exitosa' : 'Verificación Fallida (Quemado o Expirado)'}
+                      <QrCode size={16} />
+                      {qrGenerateLoading
+                        ? 'Generando QR...'
+                        : generatedQr && generatedQr.viajeId === qrTripId.trim()
+                          ? 'Regenerar QR (Reemplaza el anterior)'
+                          : 'Generar Código QR Vectorial'}
+                    </button>
+
+                    {qrGenerateError && (
+                      <div
+                        style={{
+                          padding: '10px 14px',
+                          borderRadius: '8px',
+                          background: 'rgba(239, 68, 68, 0.12)',
+                          border: '1px solid #ef4444',
+                          color: '#ef4444',
+                          fontSize: '13px',
+                        }}
+                      >
+                        {qrGenerateError}
                       </div>
-                      <p style={{ fontSize: '13px', marginTop: '6px', color: '#e5e7eb' }}>{verifyResult.message}</p>
+                    )}
+
+                    {generatedQr && (
+                      <div
+                        style={{
+                          marginTop: '8px',
+                          padding: '18px',
+                          borderRadius: '12px',
+                          background: 'rgba(0, 0, 0, 0.25)',
+                          border: '1px solid var(--border-color)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          alignItems: 'center',
+                          gap: '12px',
+                        }}
+                      >
+                        <div style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                          <span
+                            className={`badge ${
+                              generatedQr.estado === 'VIGENTE'
+                                ? 'badge-success'
+                                : generatedQr.estado === 'REEMPLAZADO' || generatedQr.estado === 'EXPIRADO'
+                                  ? 'badge-warning'
+                                  : 'badge-danger'
+                            }`}
+                          >
+                            Estado Pasajero: {generatedQr.estado}
+                          </span>
+                          <span style={{ fontSize: '11px', color: '#9ca3af' }}>SVG Vectorial · {generatedQr.viajeId}</span>
+                        </div>
+
+                        <div
+                          className="qr-preview-box"
+                          style={{
+                            opacity: generatedQr.estado === 'VIGENTE' ? 1 : 0.45,
+                            transition: 'opacity 0.2s ease',
+                          }}
+                        >
+                          <QRCodeSVG
+                            value={generatedQr.token}
+                            size={192}
+                            level="M"
+                            includeMargin
+                            bgColor="#ffffff"
+                            fgColor="#0b0f19"
+                          />
+                        </div>
+
+                        <span style={{ fontSize: '12px', color: qrSecondsLeft === 0 ? '#f59e0b' : '#9ca3af', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                          <Clock size={14} />
+                          Expira: {new Date(generatedQr.expiraEn).toLocaleTimeString()}
+                          {qrSecondsLeft !== null && (
+                            <strong>({qrSecondsLeft > 0 ? `${qrSecondsLeft}s restantes` : 'Tiempo agotado'})</strong>
+                          )}
+                        </span>
+
+                        <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                          <code
+                            style={{
+                              fontSize: '11px',
+                              background: 'rgba(0,0,0,0.4)',
+                              padding: '8px 10px',
+                              borderRadius: '6px',
+                              wordBreak: 'break-all',
+                              textAlign: 'center',
+                              color: '#38bdf8',
+                            }}
+                          >
+                            {generatedQr.token}
+                          </code>
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => {
+                              setVerifyTripId(generatedQr.viajeId);
+                              setVerifyToken(generatedQr.token);
+                              setVerifyResult(null);
+                            }}
+                          >
+                            <Send size={13} /> Enviar este token al lector del conductor
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {qrHistory.length > 1 && (
+                      <div style={{ marginTop: '4px', padding: '12px', borderRadius: '10px', background: 'rgba(255,255,255,0.02)', border: '1px solid var(--border-color)' }}>
+                        <div style={{ fontSize: '12px', fontWeight: 600, color: '#9ca3af', marginBottom: '8px' }}>
+                          Tokens recientes de la sesión (útil para probar Reemplazado / Ya Consumido):
+                        </div>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                          {qrHistory.map((item) => (
+                            <div
+                              key={item.token}
+                              style={{
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                gap: '8px',
+                                fontSize: '11px',
+                                padding: '6px 8px',
+                                borderRadius: '6px',
+                                background: 'rgba(0,0,0,0.25)',
+                              }}
+                            >
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', overflow: 'hidden' }}>
+                                <span
+                                  className={`badge ${
+                                    item.estado === 'VIGENTE'
+                                      ? 'badge-success'
+                                      : item.estado === 'REEMPLAZADO' || item.estado === 'EXPIRADO'
+                                        ? 'badge-warning'
+                                        : 'badge-danger'
+                                  }`}
+                                  style={{ fontSize: '10px', padding: '2px 7px' }}
+                                >
+                                  {item.estado}
+                                </span>
+                                <code style={{ color: '#d1d5db', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '170px' }}>
+                                  {item.token}
+                                </code>
+                              </div>
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                style={{ padding: '3px 8px', fontSize: '11px' }}
+                                onClick={() => {
+                                  setVerifyTripId(item.viajeId);
+                                  setVerifyToken(item.token);
+                                  setVerifyResult(null);
+                                }}
+                              >
+                                Cargar en lector
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* ── PANEL CONDUCTOR: LECTOR SIMULADO (POST /api/v1/qr/validaciones) ── */}
+                <div className="glass-card">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', gap: '8px', flexWrap: 'wrap' }}>
+                    <h3 style={{ fontSize: '18px', margin: 0, display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <Car size={18} color="#10b981" /> Conductor: Lector Simulado de Inicio
+                    </h3>
+                    <span className="badge badge-info">POST /api/v1/qr/validaciones</span>
+                  </div>
+                  <p style={{ color: '#9ca3af', fontSize: '13px', marginBottom: '16px' }}>
+                    Simula el escaneo del QR del pasajero antes de iniciar el viaje. Consume el token de forma atómica y refleja los estados reales del backend (<strong>Válido</strong>, <strong>Expirado</strong>, <strong>Reemplazado</strong>, <strong>Ya Consumido</strong> y <strong>404</strong>).
+                  </p>
+
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                    <div className="form-group">
+                      <label className="form-label">ID del Viaje del Conductor (viajeId)</label>
+                      <input
+                        id="input-verify-trip"
+                        className="form-input"
+                        placeholder="Ej. trip-qr-3021"
+                        value={verifyTripId}
+                        onChange={(e) => setVerifyTripId(e.target.value)}
+                      />
                     </div>
-                  )}
+                    <div className="form-group">
+                      <label className="form-label">Token del QR Escaneado</label>
+                      <input
+                        id="input-verify-token"
+                        className="form-input"
+                        placeholder="Pegá o cargá el token escaneado..."
+                        value={verifyToken}
+                        onChange={(e) => setVerifyToken(e.target.value)}
+                      />
+                    </div>
+
+                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                      <button
+                        id="btn-verify-qr"
+                        className="btn btn-primary"
+                        style={{ flex: 1 }}
+                        onClick={handleVerifyQr}
+                        disabled={verifyLoading}
+                      >
+                        <ShieldCheck size={16} /> {verifyLoading ? 'Validando...' : 'Escanear y Validar QR'}
+                      </button>
+                      <button
+                        type="button"
+                        id="btn-simulate-qr-404"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => {
+                          setVerifyToken(`qr-inexistente-${Date.now()}`);
+                          setVerifyResult(null);
+                        }}
+                        title="Carga un token inexistente para probar la respuesta HTTP 404"
+                      >
+                        Cargar Token 404
+                      </button>
+                    </div>
+
+                    {verifyResult && (() => {
+                      const visual = getQrVisualStyle(verifyResult.status);
+                      return (
+                        <div
+                          id="qr-validation-result"
+                          style={{
+                            marginTop: '8px',
+                            padding: '18px',
+                            borderRadius: '12px',
+                            background: visual.bg,
+                            border: `1px solid ${visual.border}`,
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '8px' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: visual.color, fontWeight: 700, fontSize: '15px' }}>
+                              {verifyResult.status === 'VALIDO' ? <CheckCircle size={20} /> : <AlertTriangle size={20} />}
+                              {verifyResult.title}
+                            </div>
+                            <span className={`badge ${visual.badgeClass}`}>
+                              {verifyResult.badgeLabel}
+                            </span>
+                          </div>
+
+                          <p style={{ fontSize: '13px', color: '#e5e7eb', marginBottom: '8px' }}>
+                            {verifyResult.detail}
+                          </p>
+
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', fontSize: '11px', color: '#9ca3af' }}>
+                            {verifyResult.viajeId && (
+                              <span>Viaje: <code style={{ color: '#e5e7eb' }}>{verifyResult.viajeId}</code></span>
+                            )}
+                            {verifyResult.usadoEn && (
+                              <span>Consumido: <code style={{ color: '#10b981' }}>{new Date(verifyResult.usadoEn).toLocaleTimeString()}</code></span>
+                            )}
+                            {verifyResult.errorType && (
+                              <span>Contrato RFC 9457: <code style={{ color: visual.color }}>{verifyResult.errorType}</code></span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })()}
+
+                    <div style={{ marginTop: '6px', padding: '12px 14px', borderRadius: '10px', background: 'rgba(0,0,0,0.2)', border: '1px solid var(--border-color)' }}>
+                      <div style={{ fontSize: '12px', fontWeight: 600, color: '#9ca3af', marginBottom: '8px' }}>
+                        Estados visuales contemplados:
+                      </div>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                        <span className="badge badge-success">Válido · HTTP 200</span>
+                        <span className="badge badge-warning">Expirado · HTTP 422</span>
+                        <span className="badge badge-warning">Reemplazado · HTTP 409</span>
+                        <span className="badge badge-danger">Ya Consumido · HTTP 409</span>
+                        <span className="badge badge-danger">No Encontrado · HTTP 404</span>
+                      </div>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>

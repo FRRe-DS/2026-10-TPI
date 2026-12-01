@@ -13,6 +13,8 @@
     "src/simulator.ts",
     "src/simulator.test.ts",
     "src/auth.ts",
+    "src/qr-validator.ts",
+    "src/qr-validator.test.ts",
     "src/modules/tickets/types.ts",
     "src/modules/tickets/ticketService.ts",
     "src/modules/tickets/ticketService.test.ts"

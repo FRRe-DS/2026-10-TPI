@@ -38,9 +38,18 @@ import {
   ReenviarComprobanteUnificadoDto,
 } from '../../application/dto/documents.dto';
 
+import { isEmail } from 'class-validator';
 import { GenerateReceiptPdfUseCase } from '../../application/use-cases/generate-receipt-pdf.use-case';
 import { RegisterReceiptUseCase } from '../../application/use-cases/register-receipt.use-case';
-import { ReceiptRecord } from '../../domain/ports/receipt.repository.port';
+import {
+  ReceiptMotivo,
+  ReceiptRecord,
+} from '../../domain/ports/receipt.repository.port';
+import {
+  isSyntheticEmail,
+  isValidIsoCurrency,
+  isValidReceiptAmount,
+} from '../../application/receipt-policy.util';
 import { RedisService } from '../../../../common/redis.service';
 import {
   assertResourceOwnership,
@@ -237,7 +246,10 @@ export class DocumentsController {
     }
 
     // Si el viaje ya tenía un QR vigente, el anterior pasa a REEMPLAZADO y deja de ser válido
-    const previousToken = this.activeQrByTrip.get(viajeId);
+    let previousToken = this.activeQrByTrip.get(viajeId);
+    if (!previousToken && this.redis) {
+      previousToken = (await this.redis.get(`qr:active:${viajeId}`).catch(() => null)) ?? undefined;
+    }
     if (previousToken) {
       this.replacedQrTokens.add(previousToken);
       if (this.redis) {
@@ -252,11 +264,14 @@ export class DocumentsController {
     });
 
     this.activeQrByTrip.set(viajeId, result.token);
+    if (this.redis) {
+      await this.redis.set(`qr:active:${viajeId}`, result.token, Math.max(ttlSeconds, 60)).catch(() => undefined);
+    }
 
     const base64Raw = result.qrDataUrl.replace(/^data:image\/png;base64,/, '');
 
     const response = {
-      qrId: crypto.randomUUID(),
+      qrId: result.qrId ?? crypto.randomUUID(),
       viajeId: result.tripId,
       tripId: result.tripId,
       estado: 'VIGENTE',
@@ -290,15 +305,19 @@ export class DocumentsController {
     @Headers('idempotency-key') idempotencyKey?: string,
     @CurrentUser() jwtIdentity?: AuthenticatedIdentity,
   ) {
-
-    const tripId = dto.viajeId ?? dto.tripId ?? '';
-    if (!dto.token?.trim() || !tripId.trim()) {
+    const token = typeof dto.token === 'string' ? dto.token.trim() : '';
+    const rawTripId = dto.viajeId ?? dto.tripId;
+    const tripId = typeof rawTripId === 'string' ? rawTripId.trim() : '';
+    if (!token || !tripId) {
       throw new BadRequestException('Los campos token y viajeId son obligatorios.');
+    }
+    if (token.length > 256) {
+      throw new BadRequestException('El campo token no puede superar los 256 caracteres.');
     }
 
     const hash = crypto
       .createHash('sha256')
-      .update(JSON.stringify({ token: dto.token, tripId }))
+      .update(JSON.stringify({ token, tripId }))
       .digest('hex');
 
     const cached = await checkIdempotency(
@@ -307,15 +326,16 @@ export class DocumentsController {
       'qr-val',
       idempotencyKey,
       hash,
+      { required: true },
     );
     if (cached) {
       return cached;
     }
 
     // Verificar si el QR fue reemplazado por uno más reciente (409)
-    let isReplaced = this.replacedQrTokens.has(dto.token);
+    let isReplaced = this.replacedQrTokens.has(token);
     if (!isReplaced && this.redis) {
-      const replacedFlag = await this.redis.get(`qr:replaced:${dto.token}`).catch(() => null);
+      const replacedFlag = await this.redis.get(`qr:replaced:${token}`).catch(() => null);
       if (replacedFlag) {
         isReplaced = true;
       }
@@ -330,12 +350,12 @@ export class DocumentsController {
 
     try {
       const result = await this.documentsService.verifyQr({
-        token: dto.token,
+        token,
         tripId,
       });
 
       const response = {
-        qrId: crypto.randomUUID(),
+        qrId: result.qrId ?? crypto.randomUUID(),
         viajeId: result.tripId,
         tripId: result.tripId,
         usadoEn: result.verifiedAt,
@@ -431,32 +451,63 @@ export class DocumentsController {
   })
   @ApiResponse({ status: 201, description: 'Comprobante registrado o existente devuelto' })
   async registrarComprobanteUnificado(@Body() dto: RegistrarComprobanteUnificadoDto) {
-    const tripId = dto.viajeId ?? dto.tripId;
-    const passengerId = dto.clienteId ?? dto.passengerId;
+    const tripId = (dto.viajeId ?? dto.tripId)?.trim();
+    const passengerId = (dto.clienteId ?? dto.passengerId)?.trim();
     const amount = dto.importe?.monto ?? dto.amount;
-    const currency = dto.importe?.moneda ?? dto.currency ?? 'ARS';
-    const passengerEmail =
-      dto.clienteEmail ??
-      dto.passengerEmail ??
-      `${passengerId || 'pasajero'}@notificaciones.m8.local`;
+    const rawCurrency = dto.importe?.moneda ?? dto.currency;
+    const rawEmail = dto.clienteEmail ?? dto.passengerEmail;
     const driverName = dto.conductorNombre ?? dto.driverName;
 
-    if (!tripId || !passengerId || amount === undefined || amount <= 0) {
+    if (!tripId || !passengerId || !isValidReceiptAmount(amount)) {
       throw new BadRequestException(
-        'Los campos viajeId (o tripId), clienteId (o passengerId) e importe.monto (o amount > 0) son obligatorios.',
+        'Los campos viajeId (o tripId), clienteId (o passengerId) e importe.monto (número finito >= 0) son obligatorios.',
       );
+    }
+
+    if (!isValidIsoCurrency(rawCurrency)) {
+      throw new BadRequestException(
+        'La moneda (importe.moneda o currency) es obligatoria y debe cumplir formato ISO 4217 (ej. ARS, USD).',
+      );
+    }
+
+    let passengerEmail = '';
+    if (rawEmail !== undefined && rawEmail !== null && rawEmail.trim() !== '') {
+      const trimmedEmail = rawEmail.trim();
+      if (!isEmail(trimmedEmail) || isSyntheticEmail(trimmedEmail)) {
+        throw new BadRequestException(
+          'El email del cliente debe ser una dirección válida y no sintética.',
+        );
+      }
+      passengerEmail = trimmedEmail;
+    }
+
+    let motivo: ReceiptMotivo | undefined;
+    if (dto.motivo !== undefined) {
+      const normalizedMotivo = dto.motivo.trim().toUpperCase();
+      if (
+        normalizedMotivo !== 'FINALIZACION_VIAJE' &&
+        normalizedMotivo !== 'PAGO' &&
+        normalizedMotivo !== 'REINTEGRO'
+      ) {
+        throw new BadRequestException(
+          `Motivo de comprobante inválido: ${dto.motivo}. Valores permitidos: FINALIZACION_VIAJE, PAGO, REINTEGRO.`,
+        );
+      }
+      motivo = normalizedMotivo;
     }
 
     const record = await this.registerReceiptUseCase.execute({
       tripId,
+      ...(dto.pagoId?.trim() ? { paymentId: dto.pagoId.trim() } : {}),
       passengerId,
       passengerEmail,
       amount,
-      currency,
+      currency: rawCurrency.trim(),
       driverName,
+      ...(motivo ? { motivo } : {}),
     });
 
-    return this.toUnifiedComprobante(record, dto.pagoId, dto.motivo);
+    return this.toUnifiedComprobante(record, dto.pagoId, motivo);
   }
 
   @Get('comprobantes/:comprobanteId')
@@ -568,6 +619,18 @@ export class DocumentsController {
       });
     }
 
+    if (
+      !found.passengerEmail ||
+      !isEmail(found.passengerEmail) ||
+      isSyntheticEmail(found.passengerEmail)
+    ) {
+      throw new UnprocessableEntityException({
+        type: '/errores/contacto-no-disponible',
+        title: 'No existe un email registrado para reenviar el comprobante',
+        detail: `El comprobante "${found.receiptCode}" no cuenta con una dirección de email válida del cliente.`,
+      });
+    }
+
     // Contrato: el reenvío va SIEMPRE al contacto registrado del cliente, nunca a una
     // dirección indicada en la solicitud.
     const result = await this.documentsService.resendReceipt({
@@ -623,6 +686,9 @@ export class DocumentsController {
     const pdfBytes = await this.generateReceiptPdfUseCase.execute({
       tripId: found.tripId,
       passengerEmail: found.passengerEmail,
+      ...(!found.passengerEmail && found.passengerId
+        ? { passengerId: found.passengerId }
+        : {}),
       amount: found.amount,
       currency: found.currency,
       driverName: found.driverName,
@@ -643,9 +709,11 @@ export class DocumentsController {
   private toUnifiedComprobante(
     record: ReceiptRecord,
     pagoId?: string,
-    motivo = 'FINALIZACION_VIAJE',
+    motivo?: string,
   ) {
     const issuedIso = record.issuedAt.toISOString();
+    const effectivePagoId = pagoId ?? record.paymentId;
+    const effectiveMotivo = motivo ?? record.motivo ?? 'FINALIZACION_VIAJE';
     return {
       comprobanteId: record.id,
       id: record.id,
@@ -653,15 +721,19 @@ export class DocumentsController {
       receiptCode: record.receiptCode,
       viajeId: record.tripId,
       tripId: record.tripId,
-      ...(pagoId ? { pagoId } : {}),
+      ...(effectivePagoId ? { pagoId: effectivePagoId } : {}),
       clienteId: record.passengerId,
       passengerId: record.passengerId,
-      clienteEmail: record.passengerEmail,
-      passengerEmail: record.passengerEmail,
+      ...(record.passengerEmail
+        ? {
+            clienteEmail: record.passengerEmail,
+            passengerEmail: record.passengerEmail,
+          }
+        : {}),
       ...(record.driverName
         ? { conductorNombre: record.driverName, driverName: record.driverName }
         : {}),
-      motivo,
+      motivo: effectiveMotivo,
       estado: 'GENERADO',
       importe: {
         monto: record.amount,

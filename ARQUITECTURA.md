@@ -56,8 +56,8 @@ Cada submódulo dentro de `apps/backend/src/modules/` respeta estrictamente el p
 - **Persistencia Agnóstica**: Se utiliza **Prisma ORM**. Esto permite operar de forma indistinta sobre:
   - Un contenedor **PostgreSQL 16 Alpine local** administrado con Docker Compose para desarrollo offline.
   - Una instancia gestionada de **Supabase Cloud** (mediante Transaction Pooler en el puerto `6543` o Session Pooler/Direct en el `5432`) para despliegue en la nube y trabajo distribuido sin levantar Docker.
-- **Estado Efímero y TTL (RF-8.3, RNF-11)**: Los códigos QR temporales se registran en **Redis** con un tiempo de vida estricto (TTL de 300 segundos). Al ser verificados por primera vez por el conductor, el token se consume y elimina de forma atómica (`GETDEL`) para impedir reutilizaciones (RNF-08).
-- **Consumo Asíncrono Desacoplado (RF-8.8, RNF-10)**: M8 consume eventos de RabbitMQ emitidos por M5, M6, M7 y M9 sin bloquear el flujo transaccional principal.
+- **Estado Efímero, Idempotencia y TTL (RF-8.3, RNF-08, RNF-09, RNF-11)**: Los códigos QR temporales se persisten en PostgreSQL (`QrVerificationToken`) y se cachean en **Redis** con TTL. Al validarse vía `POST /api/v1/qr/validaciones` (que exige `Idempotency-Key` de 1 a 255 caracteres, compatible con la clave determinista de 72 caracteres de M6), el consumo se realiza de forma atómica (`UPDATE ... WHERE token = $1 AND isUsed = false` + `GETDEL`) y la respuesta idempotente se persiste en Redis para sobrevivir reinicios.
+- **Consumo Asíncrono Desacoplado (RF-8.8, RNF-10)**: M8 consume eventos de RabbitMQ emitidos por M5, M6 (`m6.events` configurable vía `RABBITMQ_M6_EXCHANGE`, `RABBITMQ_M6_EXCHANGE_TYPE` y `RABBITMQ_M6_ROUTING_KEYS`), M7 y M9 (`urban_mobility_events`) sin bloquear el flujo transaccional principal. `TripCreated` de M6 se reconoce con ACK sin generar notificaciones (`VIAJE_ASIGNADO` corresponde a M5) y `TripCompleted` sin importe no emite comprobantes financieros ficticios.
 
 ---
 
@@ -95,9 +95,9 @@ npm run docker:logs
 # Detener todos los contenedores preservando datos en volúmenes
 npm run docker:down
 
-# Sincronizar esquema de base de datos local o remota
-npm run prisma:push
-npm run prisma:migrate
+# Aplicar migraciones versionadas de Prisma sobre la base local o remota
+npx prisma migrate deploy --schema=apps/backend/prisma/schema.prisma
+npm run prisma:generate
 ```
 
 ---
@@ -114,7 +114,7 @@ Cumpliendo con **RNF-04**, el microservicio M8 Backend se empaqueta en una image
    - Parte de una imagen limpia y minimalista `node:20-alpine`.
    - Copia únicamente los artefactos compilados (`dist/`), `node_modules` y esquemas de Prisma.
    - Configura el usuario seguro sin privilegios `USER node`.
-   - Expone el puerto `3000` y define un `HEALTHCHECK` activo contra `/api/v1/health`.
+   - Expone el puerto `3000`, define un `HEALTHCHECK` activo contra `/api/v1/health` y aplica únicamente migraciones versionadas al arrancar (`npx --no-install prisma migrate deploy --schema=apps/backend/prisma/schema.prisma`) antes de iniciar Node.js (deteniendo el arranque si alguna migración falla).
 
 ### Comandos de Construcción y Ejecución de la Imagen
 
@@ -130,27 +130,26 @@ docker run -p 3000:3000 --env-file apps/backend/.env g10-m8-backend:latest
 
 ## 6. Esquema de Datos, Migraciones y Supabase Cloud (RNF-05)
 
-El microservicio es el propietario exclusivo (**RNF-05**) de las siguientes 5 entidades de dominio:
+El microservicio es el propietario exclusivo (**RNF-05**) de las siguientes 6 entidades de dominio:
 
-1. **`NotificationLog`**: Bitácora auditable de cada notificación enviada (Email, SMS, Push, WhatsApp), estado del delivery (`PENDING`, `SENT`, `FAILED`), destinatario y reintentos.
-2. **`DocumentReceipt`**: Comprobante oficial de viaje emitido con `receiptCode` alfanumérico único (`REC-2026-XXXXXX`), datos del viaje (`tripId`, `passengerId`, `driverId`, monto, fecha) y URL/hash del PDF.
-3. **`QrVerificationToken`**: Token criptográfico para validación de acceso al viaje con control de expiración (`expiresAt`) y consumo único (`used`).
-4. **`SupportTicket`**: Incidencias y reclamos de pasajeros y conductores con código `TCK-2026-XXXXXX`, categorización, prioridad y máquina de estados (`OPEN`, `IN_PROGRESS`, `RESOLVED`, `CLOSED`).
-5. **`TicketMessage`**: Mensajes cronológicos y auditoría asociados a cada ticket de soporte.
+1. **`NotificationLog`**: Bitácora auditable de cada entrega por destinatario (`@@unique([eventId, recipientUserId])`), estado (`PENDING`, `SENT`, `FAILED`), canal (`EMAIL` como único proveedor activo; `PUSH`/`SMS` y destinatarios sin contacto se registran como `FAILED` sin correos sintéticos) y reintentos.
+2. **`ProcessedEvent`**: Registro persistente de idempotencia del evento completo (`eventId` + `payloadHash` canónico) compartido entre REST (`POST /api/v1/eventos`) y RabbitMQ.
+3. **`DocumentReceipt`**: Comprobante oficial de viaje o reintegro emitido únicamente con importes reales (`>= 0`, `receiptCode` único `REC-2026-XXXXXX`, `tripId`, `paymentId`, `passengerId`, monto, moneda y metadatos).
+4. **`QrVerificationToken`**: Token criptográfico para validación de acceso al viaje con control de expiración (`expiresAt`) y consumo atómico único (`isUsed`).
+5. **`SupportTicket`**: Incidencias y reclamos de pasajeros y conductores con código `TCK-2026-XXXXXX`, categorización, prioridad y máquina de estados (`OPEN`, `IN_PROGRESS`, `RESOLVED`, `CLOSED`).
+6. **`TicketMessage`**: Mensajes cronológicos y auditoría asociados a cada ticket de soporte.
 
 ### Trazabilidad de Esquema y Migraciones SQL
 
 La estructura de la base de datos se mantiene versionada formalmente en:
 - `apps/backend/prisma/schema.prisma`: Definición declarativa de modelos y relaciones.
 - `apps/backend/prisma/migrations/20261022000000_init/migration.sql`: Migración DDL inicial para PostgreSQL.
+- `apps/backend/prisma/migrations/20261130000000_multi_recipient_notifications/migration.sql`: Soporte multi-destinatario en `NotificationLog` y creación de `ProcessedEvent`.
 - `apps/backend/prisma/migrations/migration_lock.toml`: Bloqueo de proveedor (`postgresql`).
 
-Para desplegar y sincronizar:
+Para desplegar y aplicar migraciones de forma controlada (sin `prisma db push --accept-data-loss`):
 ```bash
-# Sincronización declarativa directa (entornos de desarrollo / Supabase)
-npm run prisma:push
-
-# Aplicar migraciones SQL pendientes (producción / CI-CD)
+# Aplicar migraciones SQL pendientes (local Docker / CI-CD / producción)
 npx prisma migrate deploy --schema=apps/backend/prisma/schema.prisma
 ```
 

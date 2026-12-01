@@ -1,6 +1,7 @@
 export interface ReceiptPdfData {
   tripId: string;
   passengerEmail: string;
+  passengerId?: string;
   amount: number;
   currency: string;
   driverName?: string;

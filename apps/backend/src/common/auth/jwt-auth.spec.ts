@@ -482,14 +482,23 @@ describe('Autenticación JWT criptográfica con JWKS y RBAC (Keycloak + Contrato
         azp: 'grupo-12',
         resource_access: { 'grupo-12': { roles: ['SERVICIO'] } },
       });
+      const m6IdempotencyKey = `qr-${validQrBody.viajeId}-${crypto
+        .createHash('sha256')
+        .update(validQrBody.token)
+        .digest('hex')
+        .slice(0, 32)}`;
+      expect(m6IdempotencyKey).toHaveLength(72);
 
       const qrRes = await request(app.getHttpServer())
         .post('/api/v1/qr/validaciones')
         .set('Authorization', `Bearer ${grupo12Token}`)
+        .set('Idempotency-Key', m6IdempotencyKey)
         .send(validQrBody)
         .expect(200);
       expect(qrRes.body).toMatchObject({
+        qrId: expect.any(String),
         viajeId: validQrBody.viajeId,
+        usadoEn: expect.any(String),
         valido: true,
       });
 
@@ -508,6 +517,81 @@ describe('Autenticación JWT criptográfica con JWKS y RBAC (Keycloak + Contrato
         eventoId: validEventoBody.eventoId,
         recibidoEn: expect.any(String),
       });
+    });
+
+    it('autoriza SERVICIO en role plano, en cualquier posición de roles[] y en realm_access.roles, y exige Idempotency-Key (400 si falta o es inválido)', async () => {
+      const topLevelRoleToken = signToken({
+        sub: 'm6-top-level-role',
+        role: 'SERVICIO',
+      });
+      const multiPositionRolesToken = signToken({
+        sub: 'm6-multi-roles',
+        roles: ['CLIENTE', 'OPERADOR', 'SERVICIO'],
+      });
+      const realmRoleToken = signToken({
+        sub: 'm6-realm-role',
+        realm_access: { roles: ['default-roles-consorcio', 'SERVICIO'] },
+      });
+      const expiredServiceToken = signToken(
+        { sub: 'm6-expired', role: 'SERVICIO' },
+        { expiresIn: -60 },
+      );
+
+      // Expirado -> 401 RFC 9457
+      const expiredRes = await request(app.getHttpServer())
+        .post('/api/v1/qr/validaciones')
+        .set('Authorization', `Bearer ${expiredServiceToken}`)
+        .set('Idempotency-Key', 'idem-qr-expired-jwt')
+        .send(validQrBody)
+        .expect(401);
+      expect(expiredRes.headers['content-type']).toContain('application/problem+json');
+
+      // Sin Idempotency-Key -> 400 RFC 9457
+      const missingKeyRes = await request(app.getHttpServer())
+        .post('/api/v1/qr/validaciones')
+        .set('Authorization', `Bearer ${topLevelRoleToken}`)
+        .send(validQrBody)
+        .expect(400);
+      expect(missingKeyRes.headers['content-type']).toContain('application/problem+json');
+
+      // Idempotency-Key vacío o > 255 -> 400
+      await request(app.getHttpServer())
+        .post('/api/v1/qr/validaciones')
+        .set('Authorization', `Bearer ${topLevelRoleToken}`)
+        .set('Idempotency-Key', '   ')
+        .send(validQrBody)
+        .expect(400);
+
+      await request(app.getHttpServer())
+        .post('/api/v1/qr/validaciones')
+        .set('Authorization', `Bearer ${topLevelRoleToken}`)
+        .set('Idempotency-Key', 'x'.repeat(256))
+        .send(validQrBody)
+        .expect(400);
+
+      // role plano -> 200
+      await request(app.getHttpServer())
+        .post('/api/v1/qr/validaciones')
+        .set('Authorization', `Bearer ${topLevelRoleToken}`)
+        .set('Idempotency-Key', 'idem-qr-top-role')
+        .send(validQrBody)
+        .expect(200);
+
+      // SERVICIO en tercera posición de roles[] -> 200
+      await request(app.getHttpServer())
+        .post('/api/v1/qr/validaciones')
+        .set('Authorization', `Bearer ${multiPositionRolesToken}`)
+        .set('Idempotency-Key', 'idem-qr-multi-roles')
+        .send(validQrBody)
+        .expect(200);
+
+      // realm_access.roles -> 200
+      await request(app.getHttpServer())
+        .post('/api/v1/qr/validaciones')
+        .set('Authorization', `Bearer ${realmRoleToken}`)
+        .set('Idempotency-Key', 'idem-qr-realm-role')
+        .send(validQrBody)
+        .expect(200);
     });
 
     it('respeta los roles específicos de cada endpoint (no convierte todo en SERVICIO)', async () => {

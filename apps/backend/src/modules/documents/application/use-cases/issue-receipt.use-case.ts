@@ -51,6 +51,9 @@ export class IssueReceiptUseCase {
       const bytes = await this.generateReceiptPdf.execute({
         tripId: receipt.tripId,
         passengerEmail: receipt.passengerEmail,
+        ...(!receipt.passengerEmail && receipt.passengerId
+          ? { passengerId: receipt.passengerId }
+          : {}),
         amount: receipt.amount,
         currency: receipt.currency,
         driverName: receipt.driverName,

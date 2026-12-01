@@ -47,7 +47,9 @@ export class PdfKitReceiptPdfAdapter
 
       doc.fontSize(12).text(`ID de viaje: ${data.tripId}`);
       doc.text(`Fecha de emisión: ${issuedAt}`);
-      doc.text(`Pasajero: ${data.passengerEmail}`);
+      doc.text(
+        `Pasajero: ${data.passengerEmail || data.passengerId || 'No informado'}`,
+      );
 
       if (data.driverName) {
         doc.text(`Conductor: ${data.driverName}`);

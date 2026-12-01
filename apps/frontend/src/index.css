@@ -1,3 +1,7 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
 :root {
   --font-heading: 'Outfit', sans-serif;
   --font-body: 'Plus Jakarta Sans', sans-serif;
@@ -87,9 +91,13 @@ h6 {
 .app-container {
   display: flex;
   min-height: 100vh;
+  width: 100%;
+  max-width: 100vw;
+  overflow-x: hidden;
+  position: relative;
 }
 
-/* Sidebar */
+/* Sidebar responsive */
 .sidebar {
   width: 280px;
   background-color: var(--bg-secondary);
@@ -99,6 +107,71 @@ h6 {
   flex-direction: column;
   gap: 32px;
   backdrop-filter: blur(20px);
+  flex-shrink: 0;
+  transition: width 0.25s ease, padding 0.25s ease;
+}
+
+/* Móvil (< 768px): Sidebar fijo oculto (se usa drawer móvil) */
+@media (max-width: 767px) {
+  .sidebar {
+    display: none !important;
+  }
+}
+
+/* Tablet (768px - 1023px): Sidebar compacto con iconos y tooltips */
+@media (min-width: 768px) and (max-width: 1023px) {
+  .sidebar {
+    width: 76px;
+    padding: 20px 10px;
+    gap: 20px;
+    align-items: center;
+  }
+  .brand-text {
+    display: none !important;
+  }
+  .brand-logo {
+    width: 38px;
+    height: 38px;
+    font-size: 15px;
+    margin: 0 auto;
+  }
+  .nav-menu {
+    width: 100%;
+    align-items: center;
+    gap: 8px;
+  }
+  .nav-item {
+    justify-content: center;
+    padding: 12px;
+    width: 48px;
+    height: 48px;
+    border-radius: var(--radius-md);
+  }
+  .nav-item span {
+    display: none !important;
+  }
+  .sidebar-footer {
+    width: 100%;
+    align-items: center;
+    padding-top: 12px;
+    gap: 10px;
+  }
+  .status-pill {
+    padding: 8px !important;
+    justify-content: center;
+  }
+  .status-pill span:not(.status-dot) {
+    display: none !important;
+  }
+  .sidebar-footer a {
+    width: 42px;
+    height: 42px;
+    padding: 0 !important;
+    justify-content: center;
+  }
+  .sidebar-footer a span {
+    display: none !important;
+  }
 }
 
 .brand-header {
@@ -202,6 +275,10 @@ h6 {
   flex: 1;
   display: flex;
   flex-direction: column;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: hidden;
   overflow-y: auto;
   background: radial-gradient(circle at 10% 10%, rgba(99, 102, 241, 0.05) 0%, transparent 40%),
     radial-gradient(circle at 90% 90%, rgba(217, 70, 239, 0.04) 0%, transparent 40%),
@@ -209,21 +286,48 @@ h6 {
 }
 
 .top-bar {
-  padding: 20px 36px;
+  padding: 14px 16px;
   border-bottom: 1px solid var(--border-color);
   display: flex;
   align-items: center;
   justify-content: space-between;
   backdrop-filter: blur(16px);
-  background: rgba(11, 15, 25, 0.8);
+  background: rgba(11, 15, 25, 0.85);
   position: sticky;
   top: 0;
-  z-index: 10;
+  z-index: 20;
+  width: 100%;
+  gap: 12px;
+}
+
+@media (min-width: 640px) {
+  .top-bar {
+    padding: 16px 24px;
+  }
+}
+
+@media (min-width: 1024px) {
+  .top-bar {
+    padding: 20px 36px;
+  }
 }
 
 .page-title {
-  font-size: 24px;
+  font-size: 18px;
   font-weight: 700;
+  line-height: 1.3;
+}
+
+@media (min-width: 640px) {
+  .page-title {
+    font-size: 20px;
+  }
+}
+
+@media (min-width: 1024px) {
+  .page-title {
+    font-size: 24px;
+  }
 }
 
 .top-bar-actions {
@@ -233,12 +337,28 @@ h6 {
 }
 
 .content-body {
-  padding: 36px;
+  padding: 14px;
   display: flex;
   flex-direction: column;
-  gap: 28px;
+  gap: 20px;
   max-width: 1400px;
   width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+@media (min-width: 640px) {
+  .content-body {
+    padding: 24px;
+    gap: 24px;
+  }
+}
+
+@media (min-width: 1024px) {
+  .content-body {
+    padding: 36px;
+    gap: 28px;
+  }
 }
 
 /* Cards & Glassmorphism */
@@ -247,8 +367,17 @@ h6 {
   backdrop-filter: blur(16px);
   border: 1px solid var(--border-color);
   border-radius: var(--radius-lg);
-  padding: 24px;
+  padding: 16px;
   transition: var(--transition-smooth);
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+@media (min-width: 640px) {
+  .glass-card {
+    padding: 24px;
+  }
 }
 
 .glass-card:hover {
@@ -257,8 +386,23 @@ h6 {
 
 .stats-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-  gap: 20px;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  width: 100%;
+}
+
+@media (min-width: 768px) {
+  .stats-grid {
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 16px;
+  }
+}
+
+@media (min-width: 1280px) {
+  .stats-grid {
+    grid-template-columns: repeat(4, 1fr);
+    gap: 20px;
+  }
 }
 
 .stat-item {
@@ -274,9 +418,15 @@ h6 {
 }
 
 .stat-value {
-  font-size: 28px;
+  font-size: 24px;
   font-weight: 800;
   font-family: var(--font-heading);
+}
+
+@media (min-width: 640px) {
+  .stat-value {
+    font-size: 28px;
+  }
 }
 
 /* Buttons */
@@ -322,6 +472,7 @@ h6 {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  width: 100%;
 }
 
 .form-label {
@@ -336,12 +487,22 @@ h6 {
   background: rgba(0, 0, 0, 0.25);
   border: 1px solid var(--border-color);
   border-radius: var(--radius-md);
-  padding: 11px 16px;
+  padding: 10px 14px;
   color: var(--text-primary);
   font-size: 14px;
   outline: none;
   transition: var(--transition-smooth);
   font-family: var(--font-body);
+  width: 100%;
+  box-sizing: border-box;
+}
+
+@media (min-width: 640px) {
+  .form-input,
+  .form-select,
+  .form-textarea {
+    padding: 11px 16px;
+  }
 }
 
 .form-input:focus,
@@ -356,27 +517,43 @@ h6 {
   overflow-x: auto;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-color);
+  width: 100%;
+  -webkit-overflow-scrolling: touch;
 }
 
 .custom-table {
   width: 100%;
   border-collapse: collapse;
   text-align: left;
-  font-size: 14px;
+  font-size: 13px;
+}
+
+@media (min-width: 640px) {
+  .custom-table {
+    font-size: 14px;
+  }
 }
 
 .custom-table th {
   background: rgba(255, 255, 255, 0.03);
-  padding: 14px 18px;
+  padding: 10px 14px;
   color: var(--text-secondary);
   font-weight: 600;
   border-bottom: 1px solid var(--border-color);
+  white-space: nowrap;
 }
 
 .custom-table td {
-  padding: 14px 18px;
+  padding: 10px 14px;
   border-bottom: 1px solid var(--border-color);
   color: var(--text-primary);
+}
+
+@media (min-width: 640px) {
+  .custom-table th,
+  .custom-table td {
+    padding: 14px 18px;
+  }
 }
 
 .custom-table tr:hover td {
@@ -393,6 +570,7 @@ h6 {
   font-weight: 700;
   letter-spacing: 0.03em;
   text-transform: uppercase;
+  white-space: nowrap;
 }
 
 .badge-success {

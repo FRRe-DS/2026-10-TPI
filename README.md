@@ -11,7 +11,7 @@
 - [Organización de Roles y Células](ROLES.md): Distribución de responsabilidades para los 9 integrantes (1 Tech Lead + 4 células de 2 personas).
 - [Guía de Gestión en Teams y Trello](GUIA_COLABORADORES.md): Canales de comunicación y tablero Kanban del equipo.
 - [Especificación OpenAPI 3.0](packages/contracts/openapi.yaml): Contrato formal de interfaces de M8.
-- [Pruebas de integración con Testcontainers (Tema 25)](docs/TESTCONTAINERS.md): PostgreSQL temporal, comandos de ejecución y evidencias (ejecución con Docker pendiente).
+- [Pruebas de integración con Testcontainers (Tema 25)](docs/TESTCONTAINERS.md): PostgreSQL temporal, comandos de ejecución y evidencias.
 - [Observabilidad opt-in con Grafana Cloud](docs/OBSERVABILITY.md): Collector local, dashboard, estadísticas Docker y demostraciones de notificaciones y QR.
 
 ---
@@ -200,8 +200,7 @@ Los siguientes requerimientos constituyen la línea base común. La cátedra def
 | RNF-11                                                                                           | Caché y vencimiento      | Redis o alternativa aprobada administrará estado efímero, TTL e invalidación cuando corresponda.                                           | TP2       |
 | RNF-12                                                                                           | Seguridad                | Autenticación, autorización, validación, HTTPS en entornos publicados y controles básicos de vulnerabilidades web.                         | TP2-TP3   |
 | RNF-13                                                                                           | Resiliencia              | Timeouts, reintentos limitados y tratamiento explícito de indisponibilidad sin bloqueos indefinidos.                                       | TP2-TP3   |
-| RNF-14                                                                                           | Salud y diagnóstico      |
-| Health checks, logs estructurados y correlación por identificador de solicitud, viaje o reserva. | TP2-TP3                  |
+| RNF-14                                                                                           | Salud y diagnóstico      | Health checks, logs estructurados y correlación por identificador de solicitud, viaje o reserva.                                           | TP2-TP3   |
 | RNF-15                                                                                           | Usabilidad               | Cliente responsivo con estados claros de espera, confirmación, rechazo, cancelación, error y recuperación.                                 | TP3       |
 | RNF-16                                                                                           | Performance              | El consorcio definirá y medirá al menos una meta del recorrido crítico.                                                                    | TP3       |
 | RNF-17                                                                                           | Automatización           | El repositorio ejecutará build y pruebas automáticamente. La publicación de imágenes será recomendada mediante pipeline.                   | TP2-TP3   |
@@ -259,7 +258,7 @@ AUTH_JWKS_URI="https://<KEYCLOAK_HOST>/realms/<REALM>/protocol/openid-connect/ce
 AUTH_JWT_ISSUER="https://<KEYCLOAK_HOST>/realms/<REALM>"
 AUTH_JWT_AUDIENCE="<AUDIENCE_CONSORCIO>"
 AUTH_JWT_ALGORITHMS="RS256,RS384,RS512,ES256"
-AUTH_KEYCLOAK_CLIENT_IDS="m8-notificaciones,grupo-12,grupo-9"
+AUTH_KEYCLOAK_CLIENT_IDS="m8-notificaciones,notificaciones-be,grupo-10,grupo-12,grupo-9"
 AUTH_DEV_TOKEN_PROVIDER_ENABLED=false
 ```
 
@@ -355,5 +354,5 @@ Si una migración falla, el arranque se detiene inmediatamente sin levantar el s
 
 #### Verificaciones realizadas y limitaciones pendientes
 
-- **Verificado en local**: suite unitaria del backend (concurrencia en `ProcessedEvent`, multi-destinatario, mapper M6, comprobantes reales, QR/JWT e `Idempotency-Key`), `prisma validate`, `lint`, `build` y pruebas integrales en Docker real (PostgreSQL 16, Redis 7, RabbitMQ 3, Mailpit, backend reconstruido y publicador/validador QR de M6 G12).
-- **Pendiente de coordinación con Consorcio 2**: validación con Keycloak compartido real de M1 (`AUTH_JWKS_URI` + `client_credentials` de `grupo-12`), prueba punta a punta con los servicios HTTP completos de M6 y M7 en ejecución, y proveedores reales para `PUSH`/`SMS`.
+- **Verificado en local y CI (consolidación TP3)**: suites unitarias de backend (JWT/JWKS, RBAC incl. `NOTIFICACIONES-BE`, concurrencia `ProcessedEvent`, multi-destinatario, mapper M6, reservas M9, comprobantes reales, reemplazo QR 409 en Redis, privacidad y enmascaramiento RNF-19, OpenTelemetry) y frontend (Backoffice de Operadores con Tailwind, Validador QR vectorial SVG y Simulador de Eventos), `prisma validate`, `lint`, `build`, pruebas de integración con Testcontainers, suite E2E desplegada con Docker (`e2e/verify-run.mjs`), build de imágenes Docker (`backend` + `frontend` para GHCR), CodeQL y pruebas unitarias de `scripts/k6` y `observability/`.
+- **Pendiente de coordinación externa para cierre de TP3**: campaña de carga `k6` (50/100/500/1000 VUs) contra Keycloak compartido (`grupo-10`), captura de trazas/métricas en Grafana Cloud, validación punta a punta con el Consorcio 2 (M1 Keycloak `AUTH_JWKS_URI`, M6 Grupo 12, M7 Grupo 11 y M9 Grupo 9) y proveedores reales para `PUSH`/`SMS`.

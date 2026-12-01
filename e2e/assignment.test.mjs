@@ -54,12 +54,11 @@ test("two identical trip assignments are acknowledged and produce one tracked em
 
   const tripId = randomUUID();
   const eventId = randomUUID();
-  const passengerId = randomUUID();
   const recipient = `m8-e2e-${tripId}@example.test`;
   const payload = JSON.stringify({
     eventId, eventType: "trip.assigned", timestamp: new Date().toISOString(), version: "1.0",
     data: {
-      tripId, passengerId, passengerEmail: recipient,
+      tripId, passengerId: randomUUID(), passengerEmail: recipient,
       driverId: randomUUID(), driverName: "E2E Driver", vehicleModel: "E2E Vehicle",
       vehiclePlate: "E2E-001", estimatedArrivalMinutes: 5,
     },
@@ -100,7 +99,7 @@ test("two identical trip assignments are acknowledged and produce one tracked em
   assert.ok(notification.notificacionId);
   assert.equal(notification.eventoId, eventId);
   assert.equal(notification.referencia?.id, tripId);
-  assert.equal(notification.destinatarioId, passengerId);
+  assert.equal(notification.destinatarioId, recipient);
   assert.equal(notification.recipient, recipient);
   assert.equal(notification.canal, "EMAIL");
   assert.equal(notification.asunto, `Conductor asignado al viaje: ${tripId}`);

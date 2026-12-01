@@ -45,6 +45,8 @@ services:
       SMTP_HOST: mailpit
       SMTP_PORT: "1025"
       OTEL_SDK_DISABLED: "true"
+      NODE_ENV: "development"
+      AUTH_DEV_TOKEN_PROVIDER_ENABLED: "true"
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }

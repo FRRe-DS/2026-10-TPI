@@ -123,7 +123,8 @@ function runJourney() {
 
   const validation = request('POST /api/v1/qr/validaciones', '/api/v1/qr/validaciones', 200,
     (body) => body?.valido === true && body.viajeId === viajeId,
-    { token: qr.token, viajeId });
+    { token: qr.token, viajeId },
+    { 'Idempotency-Key': crypto.randomUUID() });
   if (!validation) return false;
 
   const notification = request('POST /api/v1/notificaciones', '/api/v1/notificaciones', 202,

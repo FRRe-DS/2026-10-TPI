@@ -377,6 +377,9 @@ describe('DocumentsController (RF-8.3, RF-8.4, RF-8.5)', () => {
           redisStore.delete(k);
           return v;
         }),
+        del: jest.fn(async (k: string) => {
+          redisStore.delete(k);
+        }),
       } as unknown as RedisService;
 
       const atomicRepo: QrTokenRepositoryPort = {

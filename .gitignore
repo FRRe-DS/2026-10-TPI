@@ -47,3 +47,6 @@ Thumbs.db
 *.sublime-workspace
 
 odd/
+
+__pycache__/
+*.pyc

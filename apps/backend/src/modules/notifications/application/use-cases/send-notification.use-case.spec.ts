@@ -167,7 +167,7 @@ describe('SendNotificationUseCase', () => {
       updatedAt: new Date(),
     });
 
-    await expect(useCase.execute(dto, 'evt-duplicate')).resolves.toMatchObject({ status: 'SENT' });
+    await expect(useCase.execute(dto, 'evt-duplicate', true)).resolves.toMatchObject({ status: 'SENT' });
 
     expect(sender.send).toHaveBeenCalledTimes(1);
     expect(logRepository.create).not.toHaveBeenCalled();

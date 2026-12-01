@@ -59,5 +59,5 @@ EXPOSE 3000
 HEALTHCHECK --interval=10s --timeout=5s --start-period=10s --retries=3 \
   CMD wget --no-verbose --tries=1 --spider http://localhost:3000/api/v1/health || exit 1
 
-# Está línea asegura que la base de datos esté sincronizada antes de iniciar el servidor
-CMD ["sh", "-c", "npx prisma db push --schema=apps/backend/prisma/schema.prisma --skip-generate --accept-data-loss && node apps/backend/dist/main"]
+# Aplica únicamente migraciones versionadas de forma segura antes de iniciar el servidor
+CMD ["sh", "-c", "set -e; npx --no-install prisma migrate deploy --schema=apps/backend/prisma/schema.prisma && exec node apps/backend/dist/main"]

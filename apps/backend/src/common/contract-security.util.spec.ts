@@ -78,14 +78,30 @@ describe('contract-security.util', () => {
   });
 
   describe('checkIdempotency & saveIdempotency', () => {
-    it('valida longitud de Idempotency-Key (vacía o >255 lanza 400)', async () => {
+    it('valida longitud de Idempotency-Key (vacía o >255 lanza 400) y exige obligatoriedad cuando required=true', async () => {
       const store = new Map<string, { hash: string; response: unknown }>();
+      await expect(
+        checkIdempotency(store, undefined, 'qr-val', undefined, 'h1', { required: true }),
+      ).rejects.toThrow(BadRequestException);
+      await expect(checkIdempotency(store, undefined, 'qr', '', 'h1')).rejects.toThrow(
+        BadRequestException,
+      );
       await expect(checkIdempotency(store, undefined, 'qr', '   ', 'h1')).rejects.toThrow(
         BadRequestException,
       );
       await expect(
         checkIdempotency(store, undefined, 'qr', 'k'.repeat(256), 'h1'),
       ).rejects.toThrow(BadRequestException);
+
+      // Clave determinista de 72 caracteres de M6 (no UUID) y límite superior de 255 caracteres
+      const m6DeterministicKey = `qr-550e8400-e29b-41d4-a716-446655440010-${'a'.repeat(32)}`;
+      expect(m6DeterministicKey).toHaveLength(72);
+      await expect(
+        checkIdempotency(store, undefined, 'qr-val', m6DeterministicKey, 'h1', { required: true }),
+      ).resolves.toBeNull();
+      await expect(
+        checkIdempotency(store, undefined, 'qr-val', 'k'.repeat(255), 'h1', { required: true }),
+      ).resolves.toBeNull();
     });
 
     it('retorna respuesta cacheada con igual hash y lanza 422 si cambia el hash', async () => {

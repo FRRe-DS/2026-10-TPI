@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import * as crypto from 'crypto';
 import { PrismaService } from '../../../../common/prisma.service';
 import {
   QrTokenData,
@@ -42,7 +43,7 @@ export class PrismaQrTokenRepository implements QrTokenRepositoryPort {
         `No se pudo persistir QrVerificationToken en base de datos: ${err.message}. Usando memoria de respaldo.`,
       );
       const record: QrTokenRecord = {
-        id: 'mem-' + Date.now(),
+        id: crypto.randomUUID(),
         token: data.token,
         tripId: data.tripId,
         passengerId: data.passengerId,

@@ -69,6 +69,10 @@ export function assertResourceOwnership(
   }
 }
 
+export interface CheckIdempotencyOptions {
+  required?: boolean;
+}
+
 /**
  * Consulta una clave de idempotencia en memoria y en Redis (si está disponible).
  * Si la clave ya fue usada con el mismo hash, devuelve la respuesta original;
@@ -80,13 +84,19 @@ export async function checkIdempotency<T>(
   scope: string,
   idempotencyKey: string | undefined,
   payloadHash: string,
+  options?: CheckIdempotencyOptions,
 ): Promise<T | null> {
   if (idempotencyKey === undefined) {
+    if (options?.required) {
+      throw new BadRequestException(
+        'El encabezado Idempotency-Key es obligatorio y debe tener entre 1 y 255 caracteres.',
+      );
+    }
     return null;
   }
 
   const trimmed = idempotencyKey.trim();
-  if (trimmed.length === 0 || trimmed.length > 255) {
+  if (trimmed.length === 0 || idempotencyKey.length > 255) {
     throw new BadRequestException(
       'El encabezado Idempotency-Key debe tener entre 1 y 255 caracteres.',
     );
@@ -100,6 +110,9 @@ export async function checkIdempotency<T>(
       const cached = await redis.get(`idem:${storeKey}`);
       if (cached) {
         existing = JSON.parse(cached);
+        if (existing) {
+          memoryStore.set(storeKey, existing);
+        }
       }
     } catch {
       // Ignorar fallo de lectura en caché y usar memoria

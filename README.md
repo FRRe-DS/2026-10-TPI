@@ -306,3 +306,53 @@ curl -X POST http://localhost:3000/api/v1/eventos \
     "destinatarios":[{"usuarioId":"usr-1","rol":"CLIENTE","email":"pasajero@ejemplo.com","canalesPreferidos":["EMAIL"]}]
   }'
 ```
+
+---
+
+### Integración M6 (Grupo 12) ↔ M8 (Grupo 10) y Operación
+
+#### RabbitMQ y eventos nativos de M6 (`m6.events`)
+
+Además del exchange principal `urban_mobility_events` (M5, M7 y M9), el consumidor de M8 enlaza la cola durable `m8_notifications_queue` al exchange de M6 mediante las variables de entorno:
+
+```dotenv
+RABBITMQ_M6_EXCHANGE="m6.events"
+RABBITMQ_M6_EXCHANGE_TYPE=topic
+RABBITMQ_M6_ROUTING_KEYS="trip.created,trip.arrived,trip.started,trip.completed,trip.cancelled"
+```
+
+Mapeo de sobres `EventEnvelope` nativos de M6:
+
+| Routing key / Evento M6 | Tipo en M8 | Comportamiento |
+| --- | --- | --- |
+| `trip.created` (`TripCreated`) | *(omitido)* | Reconocido con ACK sin generar notificaciones (`VIAJE_ASIGNADO` corresponde a M5). |
+| `trip.arrived` (`DriverArrived`) | `VIAJE_ARRIBO_CONDUCTOR` | Registra entregas independientes para cliente y conductor. |
+| `trip.started` (`TripStarted`) | `VIAJE_INICIADO` | Registra entregas independientes para cliente y conductor. |
+| `trip.completed` (`TripCompleted`) | `VIAJE_FINALIZADO` | Registra notificaciones **sin emitir comprobante financiero** cuando no llega un importe real (la emisión con monto real corresponde a `PAGO_CAPTURADO` de M7). |
+| `trip.cancelled` (`TripCancelled`) | `VIAJE_CANCELADO` | Preserva el motivo real de cancelación en el mensaje. |
+
+#### Múltiples destinatarios, contactos ausentes y canales disponibles
+
+- Un mismo `eventoId` admite múltiples destinatarios (`CLIENTE`, `CONDUCTOR`) con estado independiente en `NotificationLog` (`@@unique([eventId, recipientUserId])`) e idempotencia compartida entre REST y RabbitMQ en `ProcessedEvent`.
+- Actualmente **`EMAIL` es el único canal de entrega con proveedor implementado** (SMTP / Nodemailer). Los canales `PUSH` y `SMS` no tienen proveedor configurado y quedan registrados como `FAILED` (`FALLIDA`) sin reintentos automáticos.
+- Cuando un destinatario no informa un email válido (por ejemplo en eventos nativos de M6 que solo incluyen `clientId` y `driverId`), M8 **no genera direcciones sintéticas** ni realiza reintentos SMTP: registra el intento como `FAILED` con el motivo explícito.
+
+#### Validación de QR e `Idempotency-Key`
+
+- `POST /api/v1/qr/validaciones` exige `Authorization: Bearer <JWT>` con rol `SERVICIO` y encabezado `Idempotency-Key` obligatorio de **1 a 255 caracteres** (sin exigir formato UUID v4), aceptando la clave determinista de 72 caracteres utilizada por M6 (`qr-<viajeId>-<sha256(token)[0..32]>`).
+- Respuestas del contrato: `200` (consumo atómico y replay idempotente, persistido en Redis ante reinicios), `400` (cabecera/cuerpo inválido), `401`/`403` (autenticación/rol), `404` (token inexistente), `409` (ya usado o reemplazado) y `422` (expirado, viaje distinto o `Idempotency-Key` reutilizada con distinto cuerpo).
+
+#### Migraciones Prisma en Docker
+
+El arranque del contenedor backend ([Dockerfile](Dockerfile)) ejecuta exclusivamente migraciones versionadas de forma no destructiva antes de iniciar NestJS:
+
+```sh
+npx --no-install prisma migrate deploy --schema=apps/backend/prisma/schema.prisma
+```
+
+Si una migración falla, el arranque se detiene inmediatamente sin levantar el servidor y sin ejecutar `prisma db push --accept-data-loss` ni `prisma migrate resolve`.
+
+#### Verificaciones realizadas y limitaciones pendientes
+
+- **Verificado en local**: suite unitaria del backend (concurrencia en `ProcessedEvent`, multi-destinatario, mapper M6, comprobantes reales, QR/JWT e `Idempotency-Key`), `prisma validate`, `lint`, `build` y pruebas integrales en Docker real (PostgreSQL 16, Redis 7, RabbitMQ 3, Mailpit, backend reconstruido y publicador/validador QR de M6 G12).
+- **Pendiente de coordinación con Consorcio 2**: validación con Keycloak compartido real de M1 (`AUTH_JWKS_URI` + `client_credentials` de `grupo-12`), prueba punta a punta con los servicios HTTP completos de M6 y M7 en ejecución, y proveedores reales para `PUSH`/`SMS`.

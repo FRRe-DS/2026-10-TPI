@@ -5,8 +5,9 @@ import {
   IsNotEmpty,
   IsNumber,
   IsOptional,
-  IsPositive,
   IsString,
+  MaxLength,
+  Min,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 
@@ -99,7 +100,7 @@ export class RegisterReceiptDto {
     description: 'Importe total abonado',
   })
   @IsNumber()
-  @IsPositive()
+  @Min(0)
   @Type(() => Number)
   amount: number;
 
@@ -183,6 +184,7 @@ export class ValidarQrUnificadoDto {
   @ApiProperty({ example: 'qr-token-sec-xyz', description: 'Token opaco del código QR' })
   @IsString()
   @IsNotEmpty()
+  @MaxLength(256)
   token: string;
 
   @ApiProperty({ required: false, example: 'trip-abc-123', description: 'ID del viaje (viajeId)' })
@@ -199,7 +201,7 @@ export class ValidarQrUnificadoDto {
 export class ImporteComprobanteDto {
   @ApiProperty({ example: 3500 })
   @IsNumber()
-  @IsPositive()
+  @Min(0)
   @Type(() => Number)
   monto: number;
 

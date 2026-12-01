@@ -9,6 +9,7 @@ import * as QRCode from 'qrcode';
 import * as crypto from 'crypto';
 
 export interface GenerateQrResult {
+  qrId?: string;
   token: string;
   tripId: string;
   qrDataUrl: string;
@@ -42,7 +43,18 @@ export class GenerateQrUseCase {
     const token = `qr_${dto.tripId}_${randomHex}`;
     const expiresAt = new Date(Date.now() + ttl * 1000);
 
+    // 1. Almacenar mediante el puerto de repositorio para persistencia y auditoría
+    const saved = await this.qrTokenRepo.save({
+      token,
+      tripId: dto.tripId,
+      passengerId: dto.passengerId,
+      expiresAt,
+      isUsed: false,
+    });
+    const qrId = saved?.id ?? crypto.randomUUID();
+
     const payload = JSON.stringify({
+      id: qrId,
       token,
       tripId: dto.tripId,
       passengerId: dto.passengerId,
@@ -50,17 +62,8 @@ export class GenerateQrUseCase {
       isUsed: false,
     });
 
-    // 1. Almacenar en Redis con TTL para acceso rápido y expiración automática
+    // 2. Almacenar en Redis con TTL para acceso rápido y expiración automática
     await this.redis.set(`qr:${token}`, payload, ttl);
-
-    // 2. Almacenar mediante el puerto de repositorio para persistencia y auditoría
-    await this.qrTokenRepo.save({
-      token,
-      tripId: dto.tripId,
-      passengerId: dto.passengerId,
-      expiresAt,
-      isUsed: false,
-    });
 
     // 3. Renderizar código QR en base64 (DataURL)
     const qrDataUrl = await QRCode.toDataURL(token, {
@@ -72,6 +75,7 @@ export class GenerateQrUseCase {
     this.logger.log(`QR generado para viaje ${dto.tripId} con TTL ${ttl}s`);
 
     return {
+      qrId,
       token,
       tripId: dto.tripId,
       qrDataUrl,

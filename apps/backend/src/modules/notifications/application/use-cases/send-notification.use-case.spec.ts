@@ -176,4 +176,142 @@ describe('SendNotificationUseCase', () => {
       retryable: false,
     });
   });
+
+  it('registra FAILED sin llamar a SMTP ni marcar como reintentable cuando el destinatario de EMAIL no tiene correo válido', async () => {
+    const result = await useCase.execute(
+      {
+        channel: NotificationChannelDto.EMAIL,
+        recipient: 'usr-sin-email',
+        subject: 'Viaje iniciado',
+        content: 'Tu viaje comenzó.',
+      },
+      'event-no-email',
+      false,
+      true,
+    );
+
+    expect(sender.send).not.toHaveBeenCalled();
+    expect(logRepository.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventId: 'event-no-email',
+        channel: 'EMAIL',
+        recipient: 'usr-sin-email',
+        status: 'FAILED',
+        retryCount: 0,
+        lastError: expect.stringContaining('No existe un medio de entrega disponible'),
+      }),
+    );
+    expect(result).toEqual({
+      success: false,
+      id: 'notification-1',
+      status: 'FAILED',
+      retryable: false,
+    });
+  });
+
+  it('registra FAILED y retryable=false sin llamar a SMTP cuando se solicita canal PUSH sin proveedor configurado', async () => {
+    const result = await useCase.execute(
+      {
+        channel: NotificationChannelDto.PUSH,
+        recipient: 'usr-push-1',
+        subject: 'Conductor asignado',
+        content: 'Tu conductor está en camino.',
+      },
+      'event-push-1',
+      false,
+      true,
+    );
+
+    expect(sender.send).not.toHaveBeenCalled();
+    expect(logRepository.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventId: 'event-push-1',
+        channel: 'PUSH',
+        recipient: 'usr-push-1',
+        status: 'FAILED',
+        retryCount: 0,
+        lastError: 'No hay un proveedor configurado para el canal PUSH.',
+      }),
+    );
+    expect(result).toEqual({
+      success: false,
+      id: 'notification-1',
+      status: 'FAILED',
+      retryable: false,
+    });
+  });
+
+  it('persiste el motivo explícito failureReason como error permanente sin reintentos', async () => {
+    const reason =
+      'No existe un medio de entrega disponible: el destinatario no informó email ni teléfono.';
+
+    const result = await useCase.execute(
+      {
+        channel: NotificationChannelDto.EMAIL,
+        recipient: 'usr-m6-1',
+        subject: 'Viaje en curso',
+        content: 'Hito informado por M6.',
+        failureReason: reason,
+      },
+      'event-perm-fail',
+      false,
+      true,
+    );
+
+    expect(sender.send).not.toHaveBeenCalled();
+    expect(logRepository.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventId: 'event-perm-fail',
+        recipient: 'usr-m6-1',
+        status: 'FAILED',
+        retryCount: 0,
+        lastError: reason,
+      }),
+    );
+    expect(result).toEqual({
+      success: false,
+      id: 'notification-1',
+      status: 'FAILED',
+      retryable: false,
+    });
+  });
+
+  it('deduplica eventos ya registrados en FAILED cuando llegan nuevamente sin reintento manual', async () => {
+    logRepository.findByEventId.mockResolvedValue({
+      id: 'notification-failed-perm',
+      eventId: 'event-failed-dup',
+      channel: 'EMAIL',
+      recipient: 'usr-m6-1',
+      subject: 'Viaje en curso',
+      content: 'Hito informado por M6.',
+      status: 'FAILED',
+      retryCount: 0,
+      lastError: 'No existe un medio de entrega disponible: el destinatario no informó email ni teléfono.',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    const result = await useCase.execute(
+      {
+        channel: NotificationChannelDto.EMAIL,
+        recipient: 'usr-m6-1',
+        subject: 'Viaje en curso',
+        content: 'Hito informado por M6.',
+      },
+      'event-failed-dup',
+      false,
+      true,
+    );
+
+    expect(sender.send).not.toHaveBeenCalled();
+    expect(logRepository.create).not.toHaveBeenCalled();
+    expect(logRepository.update).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      success: false,
+      id: 'notification-failed-perm',
+      status: 'FAILED',
+      duplicate: true,
+      retryable: false,
+    });
+  });
 });

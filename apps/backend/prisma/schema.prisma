@@ -27,23 +27,34 @@ enum NotificationStatus {
 }
 
 model NotificationLog {
-  id            String              @id @default(uuid())
-  eventId       String?             @unique
-  channel       NotificationChannel @default(EMAIL)
-  recipient     String
-  subject       String
-  content       String              @db.Text
-  status        NotificationStatus  @default(PENDING)
-  retryCount    Int                 @default(0)
-  lastError     String?             @db.Text
-  referenceId   String?             // tripId o reservationId
-  referenceType String?             // TRIP, RESERVATION
-  createdAt     DateTime            @default(now())
-  updatedAt     DateTime            @updatedAt
+  id              String              @id @default(uuid())
+  eventId         String?
+  recipientUserId String?
+  channel         NotificationChannel @default(EMAIL)
+  recipient       String
+  subject         String
+  content         String              @db.Text
+  status          NotificationStatus  @default(PENDING)
+  retryCount      Int                 @default(0)
+  lastError       String?             @db.Text
+  referenceId     String?             // tripId o reservationId
+  referenceType   String?             // TRIP, RESERVATION
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
 
+  @@unique([eventId, recipientUserId])
+  @@index([recipientUserId])
   @@index([recipient])
   @@index([status])
   @@index([referenceId])
+}
+
+model ProcessedEvent {
+  eventId     String   @id
+  payloadHash String
+  receivedAt  DateTime @default(now())
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 }
 
 // -------------------------------------------------------------

@@ -14,6 +14,7 @@ import {
 import { RedisService } from '../../../../common/redis.service';
 
 export interface VerifyQrResult {
+  qrId?: string;
   valid: boolean;
   tripId: string;
   token: string;
@@ -112,6 +113,7 @@ export class VerifyQrUseCase {
     this.logger.log(`QR verificado y consumido exitosamente para viaje ${tripId}`);
 
     return {
+      qrId: tokenRecord?.id ?? cachedData?.id,
       valid: true,
       tripId,
       token,

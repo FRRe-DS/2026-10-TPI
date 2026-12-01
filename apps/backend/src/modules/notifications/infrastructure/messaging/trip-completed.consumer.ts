@@ -1,4 +1,11 @@
-import { Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
+import {
+  ConflictException,
+  Injectable,
+  Logger,
+  OnModuleDestroy,
+  OnModuleInit,
+  Optional,
+} from '@nestjs/common';
 import type { EventoEntrada } from '@g10-m8/contracts';
 import { isEmail } from 'class-validator';
 import {
@@ -9,7 +16,16 @@ import {
 import * as amqp from 'amqplib';
 import { NotificationsService } from '../../application/notifications.service';
 import { NotificationChannelDto } from '../../application/dto/send-notification.dto';
+import { computeCanonicalEventPayloadHash } from '../../application/event-idempotency.util';
+import {
+  resolveNotificationDeliveryTarget,
+} from '../../application/notification-channel.resolver';
 import { IssueReceiptUseCase } from '../../../documents/application/use-cases/issue-receipt.use-case';
+import { evaluateEventReceiptEligibility } from '../../../documents/application/receipt-policy.util';
+import {
+  isM6NativeEventCandidate,
+  mapM6EventEnvelope,
+} from './m6-event.mapper';
 
 const EVENTO_TIPOS: readonly EventoEntrada['tipo'][] = [
   'VIAJE_SOLICITADO',
@@ -32,6 +48,14 @@ const EVENTO_TIPOS: readonly EventoEntrada['tipo'][] = [
 const MAX_RABBITMQ_TTL_MS = 2 ** 32 - 1;
 const MAX_NOTIFICATION_RETRIES = 3;
 const INITIAL_RETRY_DELAY_MS = 30000;
+const DEFAULT_M6_EXCHANGE = 'm6.events';
+const DEFAULT_M6_ROUTING_KEYS = [
+  'trip.created',
+  'trip.arrived',
+  'trip.started',
+  'trip.completed',
+  'trip.cancelled',
+];
 
 @Injectable()
 export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
@@ -39,10 +63,12 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
   private connection: ChannelModel | null = null;
   private channel: ConfirmChannel | null = null;
   private exchange = '';
+  private m6Exchange = '';
   private deadLetterExchange = '';
   private failedRoutingKey = '';
   private retryQueue = '';
   private readonly retryQueues = new Map<string, string>();
+  private readonly m6RetryQueues = new Map<string, string>();
   private failedQueue = '';
   private readonly maxRetries = MAX_NOTIFICATION_RETRIES;
   private readonly retryDelayMs = INITIAL_RETRY_DELAY_MS;
@@ -100,6 +126,20 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
         )
       : configuredReservationKeys;
 
+    const m6Exchange =
+      process.env.RABBITMQ_M6_EXCHANGE !== undefined
+        ? process.env.RABBITMQ_M6_EXCHANGE.trim()
+        : DEFAULT_M6_EXCHANGE;
+    const m6ExchangeType = process.env.RABBITMQ_M6_EXCHANGE_TYPE || 'topic';
+    const configuredM6Keys = process.env.RABBITMQ_M6_ROUTING_KEYS
+      ? process.env.RABBITMQ_M6_ROUTING_KEYS.split(',')
+          .map((k) => k.trim())
+          .filter(Boolean)
+      : DEFAULT_M6_ROUTING_KEYS;
+    const m6RoutingKeys = Array.from(new Set(configuredM6Keys));
+    this.m6Exchange = m6Exchange;
+
+    const sameExchangeAsM6 = Boolean(m6Exchange) && m6Exchange === exchange;
     const routingKeys = Array.from(
       new Set([
         routingKey,
@@ -108,6 +148,7 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
         'trip.cancelled',
         'payment.captured',
         ...reservationKeys,
+        ...(sameExchangeAsM6 ? m6RoutingKeys : []),
       ]),
     );
     this.retryQueue = `${queue}.retry`;
@@ -123,11 +164,17 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
       await this.channel.assertExchange(exchange, exchangeType, {
         durable: true,
       });
+      if (m6Exchange && !sameExchangeAsM6) {
+        await this.channel.assertExchange(m6Exchange, m6ExchangeType, {
+          durable: true,
+        });
+      }
       await this.channel.assertExchange(this.deadLetterExchange, 'direct', {
         durable: true,
       });
       await this.channel.assertQueue(queue, { durable: true });
       this.retryQueues.clear();
+      this.m6RetryQueues.clear();
       for (const [index, key] of routingKeys.entries()) {
         const retryQueue =
           index === 0
@@ -148,6 +195,23 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
           arguments: retryArgs,
         });
       }
+      if (m6Exchange && !sameExchangeAsM6) {
+        for (const key of m6RoutingKeys) {
+          const retryQueue = `${queue}.retry.m6.${key.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+          this.m6RetryQueues.set(key, retryQueue);
+          const retryArgs: Record<string, unknown> = {
+            'x-message-ttl': this.retryDelayMs,
+            'x-dead-letter-exchange': m6Exchange,
+          };
+          if (!key.includes('*') && !key.includes('#')) {
+            retryArgs['x-dead-letter-routing-key'] = key;
+          }
+          await this.channel.assertQueue(retryQueue, {
+            durable: true,
+            arguments: retryArgs,
+          });
+        }
+      }
       await this.channel.assertQueue(this.failedQueue, { durable: true });
       await this.channel.bindQueue(
         this.failedQueue,
@@ -156,6 +220,11 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
       );
       for (const key of routingKeys) {
         await this.channel.bindQueue(queue, exchange, key);
+      }
+      if (m6Exchange && !sameExchangeAsM6) {
+        for (const key of m6RoutingKeys) {
+          await this.channel.bindQueue(queue, m6Exchange, key);
+        }
       }
       await this.channel.prefetch(1);
       await this.channel.consume(
@@ -171,6 +240,11 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
       this.logger.log(
         `Escuchando ${exchange} (${routingKeys.join(', ')}) en la cola durable ${queue}`,
       );
+      if (m6Exchange && !sameExchangeAsM6 && m6RoutingKeys.length > 0) {
+        this.logger.log(
+          `Escuchando exchange M6 ${m6Exchange} (${m6RoutingKeys.join(', ')}) en la cola durable ${queue}`,
+        );
+      }
     } catch (error) {
       const details = error instanceof Error ? error.message : String(error);
       this.logger.error(
@@ -197,6 +271,23 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
 
     if (this.isCoordinatedEventoEntrada(event)) {
       await this.handleCoordinatedEvent(message, event);
+      return;
+    }
+
+    if (isM6NativeEventCandidate(event)) {
+      const mapped = mapM6EventEnvelope(event);
+      if (mapped.kind === 'invalid') {
+        await this.rejectMalformedMessage(message, mapped.reason);
+        return;
+      }
+      if (mapped.kind === 'ignored') {
+        this.logger.log(
+          `Evento nativo M6 ${mapped.eventType} (${mapped.eventId}, viaje ${mapped.tripId}) omitido explícitamente: ${mapped.reason}`,
+        );
+        this.channel?.ack(message);
+        return;
+      }
+      await this.handleCoordinatedEvent(message, mapped.evento, false);
       return;
     }
 
@@ -750,10 +841,13 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
           (destinatario.rol === 'CLIENTE' ||
             destinatario.rol === 'CONDUCTOR') &&
           (destinatario.email === undefined ||
+            destinatario.email === null ||
             typeof destinatario.email === 'string') &&
           (destinatario.telefono === undefined ||
+            destinatario.telefono === null ||
             typeof destinatario.telefono === 'string') &&
           (destinatario.canalesPreferidos === undefined ||
+            destinatario.canalesPreferidos === null ||
             (Array.isArray(destinatario.canalesPreferidos) &&
               destinatario.canalesPreferidos.every(
                 (channel) =>
@@ -762,7 +856,9 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
                   channel === 'PUSH',
               ))),
       ) &&
-      (ev.detalle === undefined || this.isValidEventoDetalle(ev.detalle))
+      (ev.detalle === undefined ||
+        ev.detalle === null ||
+        this.isValidEventoDetalle(ev.detalle))
     );
   }
 
@@ -800,11 +896,9 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
     registerTripReceipt = false,
     driverName?: string,
   ): Promise<void> {
-    const dest =
+    const clienteDest =
       event.destinatarios.find((d) => d.rol?.toUpperCase() === 'CLIENTE') ??
       event.destinatarios[0];
-    const recipient =
-      dest.email || `${dest.usuarioId}@notificaciones.m8.local`;
     const referenceId = event.viajeId ?? event.reservaId ?? event.pagoId;
     const referenceType = event.viajeId
       ? 'TRIP'
@@ -861,96 +955,173 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
     }
 
     try {
-      const tipoUpper = event.tipo.toUpperCase();
-      const emitsReceipt =
-        tipoUpper === 'VIAJE_FINALIZADO' ||
-        tipoUpper === 'PAGO_CAPTURADO' ||
-        tipoUpper === 'REINTEGRO_REGISTRADO';
-      const tripIdForReceipt = event.viajeId ?? event.pagoId;
-      const hasExplicitAmount =
-        typeof event.detalle?.importe?.monto === 'number' &&
-        event.detalle.importe.monto > 0;
-      const shouldIssueReceipt =
-        registerTripReceipt ||
-        (emitsReceipt &&
-          Boolean(tripIdForReceipt) &&
-          (tipoUpper !== 'VIAJE_FINALIZADO' || hasExplicitAmount) &&
-          dest.rol?.toUpperCase() !== 'CONDUCTOR');
-
-      let attachments:
-        | Array<{ filename: string; content: Buffer; contentType: string }>
-        | undefined;
-
-      if (this.issueReceiptUseCase && shouldIssueReceipt && tripIdForReceipt) {
-        const amount = hasExplicitAmount
-          ? event.detalle!.importe!.monto
-          : registerTripReceipt &&
-              typeof event.detalle?.importe?.monto === 'number'
-            ? event.detalle.importe.monto
-            : 3500;
-        const currency = event.detalle?.importe?.moneda || 'ARS';
-        const issued = await this.issueReceiptUseCase.execute({
-          tripId: tripIdForReceipt,
-          passengerId: dest.usuarioId || `usr-${tripIdForReceipt}`,
-          passengerEmail: recipient,
-          amount,
-          currency,
-          ...(driverName ? { driverName } : {}),
-        });
-        contentParts.push(
-          `Comprobante emitido: ${issued.receipt.receiptCode}.`,
-        );
-        this.logger.log(
-          `Comprobante ${issued.receipt.receiptCode} registrado para el viaje ${tripIdForReceipt}`,
-        );
-        if (issued.pdf) {
-          attachments = [
-            {
-              filename: `comprobante-${issued.receipt.receiptCode}.pdf`,
-              content: issued.pdf,
-              contentType: 'application/pdf',
-            },
-          ];
-        } else {
-          this.logger.warn(
-            `Comprobante ${issued.receipt.receiptCode} registrado sin PDF generado: ${issued.pdfError}`,
+      // Idempotencia a nivel de evento completo compartida con REST (detecta conflicto por mismo eventoId con cuerpo distinto)
+      const payloadHash = computeCanonicalEventPayloadHash(event);
+      if (
+        typeof this.notificationsService.registerOrVerifyEvent === 'function'
+      ) {
+        const registration =
+          await this.notificationsService.registerOrVerifyEvent(
+            event.eventoId,
+            payloadHash,
           );
+        if (registration.conflict) {
+          await this.rejectMalformedMessage(
+            message,
+            'conflicto de idempotencia: el eventoId ya fue registrado con un contenido diferente',
+          );
+          return;
         }
       }
 
-      const content = contentParts.join(' ');
-      const result = await this.notificationsService.send(
-        {
-          channel: NotificationChannelDto.EMAIL,
-          recipient,
-          subject,
-          content,
-          referenceId,
-          referenceType,
-          ...(attachments ? { attachments } : {}),
-        },
-        event.eventoId,
-        this.getRetryCount(message) > 0,
-        true,
+      const receiptEligibility = evaluateEventReceiptEligibility(
+        event,
+        driverName,
       );
+      const receiptClienteDest =
+        receiptEligibility.eligible &&
+        receiptEligibility.clienteDestIndex !== undefined
+          ? event.destinatarios[receiptEligibility.clienteDestIndex]
+          : undefined;
+
+      const baseContent = contentParts.join(' ');
+      let clienteContent = baseContent;
+      let pdfAttachment:
+        | { filename: string; content: Buffer; contentType: string }
+        | undefined;
 
       if (
-        result.success ||
-        (result.status === 'FAILED' && !result.retryable)
+        this.issueReceiptUseCase &&
+        receiptEligibility.eligible &&
+        receiptEligibility.data
       ) {
-        if (result.duplicate && result.success) {
+        try {
+          const issued = await this.issueReceiptUseCase.execute(
+            receiptEligibility.data,
+          );
+          clienteContent = `${baseContent} Comprobante emitido: ${issued.receipt.receiptCode}.`;
           this.logger.log(
-            `Evento ${event.eventoId} ya procesado; se omite el envío duplicado`,
+            `Comprobante ${issued.receipt.receiptCode} registrado para el viaje ${receiptEligibility.data.tripId}`,
           );
-        } else if (result.success) {
-          this.logger.log(
-            `Evento ${event.eventoId} procesado; notificación ${result.id} enviada`,
-          );
-        } else {
-          this.logger.error(
-            `Evento ${event.eventoId}: notificación no reintentable registrada como FAILED`,
-          );
+          if (issued.pdf) {
+            pdfAttachment = {
+              filename: `comprobante-${issued.receipt.receiptCode}.pdf`,
+              content: issued.pdf,
+              contentType: 'application/pdf',
+            };
+          } else {
+            this.logger.warn(
+              `Comprobante ${issued.receipt.receiptCode} registrado sin PDF generado: ${issued.pdfError}`,
+            );
+          }
+        } catch (receiptError) {
+          if (receiptError instanceof ConflictException) {
+            const details =
+              receiptError instanceof Error
+                ? receiptError.message
+                : String(receiptError);
+            await this.rejectMalformedMessage(
+              message,
+              `conflicto financiero al emitir comprobante: ${details}`,
+            );
+            return;
+          }
+          throw receiptError;
         }
+      } else if (
+        !receiptEligibility.eligible &&
+        this.issueReceiptUseCase &&
+        (event.tipo === 'VIAJE_FINALIZADO' ||
+          event.tipo === 'PAGO_CAPTURADO' ||
+          event.tipo === 'REINTEGRO_REGISTRADO')
+      ) {
+        this.logger.warn(
+          `Evento ${event.eventoId} (${event.tipo}): no se emite comprobante - ${receiptEligibility.reason}`,
+        );
+      }
+
+      const isRetryAttempt = this.getRetryCount(message) > 0;
+      const seenUserIds = new Set<string>();
+      const pendingRetryUsers: string[] = [];
+      let unexpectedError: string | null = null;
+
+      for (const dest of event.destinatarios) {
+        const userId = dest.usuarioId.trim();
+        if (seenUserIds.has(userId)) {
+          continue;
+        }
+        seenUserIds.add(userId);
+
+        const resolved = resolveNotificationDeliveryTarget(dest);
+        const isReceiptOwner =
+          Boolean(receiptClienteDest) &&
+          dest === receiptClienteDest &&
+          dest.rol?.toUpperCase() !== 'CONDUCTOR';
+        const shouldAttachPdf =
+          Boolean(pdfAttachment) &&
+          isReceiptOwner &&
+          resolved.channel === NotificationChannelDto.EMAIL &&
+          resolved.deliverable;
+        const content = isReceiptOwner ? clienteContent : baseContent;
+
+        try {
+          const result = await this.notificationsService.send(
+            {
+              channel: resolved.channel,
+              recipient: resolved.recipient,
+              recipientUserId: userId,
+              subject,
+              content,
+              referenceId,
+              referenceType,
+              ...(shouldAttachPdf && pdfAttachment
+                ? { attachments: [pdfAttachment] }
+                : {}),
+              ...(resolved.failureReason
+                ? { failureReason: resolved.failureReason }
+                : {}),
+            },
+            event.eventoId,
+            isRetryAttempt,
+            true,
+          );
+
+          if (result.success) {
+            if (result.duplicate) {
+              this.logger.log(
+                `Evento ${event.eventoId} (${userId}) ya procesado; se omite el envío duplicado`,
+              );
+            } else {
+              this.logger.log(
+                `Evento ${event.eventoId} (${userId}) procesado; notificación ${result.id} enviada`,
+              );
+            }
+          } else if (result.status === 'FAILED' && !result.retryable) {
+            if (result.duplicate) {
+              this.logger.warn(
+                `Evento ${event.eventoId} (${userId}) ya registrado previamente como FAILED; se omite reprocesamiento`,
+              );
+            } else {
+              this.logger.error(
+                `Evento ${event.eventoId} (${userId}): notificación no reintentable registrada como FAILED`,
+              );
+            }
+          } else {
+            pendingRetryUsers.push(userId);
+          }
+        } catch (error) {
+          const details =
+            error instanceof Error ? error.message : String(error);
+          this.logger.error(
+            `No se pudo completar la entrega del evento ${event.eventoId} para ${userId}: ${details}`,
+            error instanceof Error ? error.stack : undefined,
+          );
+          unexpectedError = unexpectedError ?? details;
+          pendingRetryUsers.push(userId);
+        }
+      }
+
+      if (pendingRetryUsers.length === 0 && !unexpectedError) {
         this.channel?.ack(message);
         return;
       }
@@ -958,7 +1129,7 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
       await this.retryOrFail(
         message,
         event.eventoId,
-        'proveedor de notificaciones no disponible',
+        unexpectedError ?? 'proveedor de notificaciones no disponible',
       );
     } catch (error) {
       const details = error instanceof Error ? error.message : String(error);
@@ -988,14 +1159,27 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private resolveRetryQueue(routingKey?: string): string {
+  private resolveRetryQueue(
+    routingKey?: string,
+    sourceExchange?: string,
+  ): { queue: string; deadLetterExchange: string } {
+    const useM6Exchange =
+      Boolean(this.m6Exchange) &&
+      this.m6Exchange !== this.exchange &&
+      sourceExchange === this.m6Exchange;
+    const queueMap = useM6Exchange ? this.m6RetryQueues : this.retryQueues;
+    const targetExchange = useM6Exchange ? this.m6Exchange : this.exchange;
+
     if (!routingKey) {
-      return this.retryQueue;
+      return { queue: this.retryQueue, deadLetterExchange: this.exchange };
     }
-    if (this.retryQueues.has(routingKey)) {
-      return this.retryQueues.get(routingKey)!;
+    if (queueMap.has(routingKey)) {
+      return {
+        queue: queueMap.get(routingKey)!,
+        deadLetterExchange: targetExchange,
+      };
     }
-    for (const [pattern, q] of this.retryQueues.entries()) {
+    for (const [pattern, q] of queueMap.entries()) {
       if (pattern.includes('*') || pattern.includes('#')) {
         const regexStr =
           '^' +
@@ -1009,11 +1193,11 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
             .join('\\.') +
           '$';
         if (new RegExp(regexStr).test(routingKey)) {
-          return q;
+          return { queue: q, deadLetterExchange: targetExchange };
         }
       }
     }
-    return this.retryQueue;
+    return { queue: this.retryQueue, deadLetterExchange: this.exchange };
   }
 
   private async retryOrFail(
@@ -1026,9 +1210,11 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
 
     try {
       if (retryCount < this.maxRetries) {
-        const baseRetryQueue = this.resolveRetryQueue(
-          message.fields.routingKey,
-        );
+        const { queue: baseRetryQueue, deadLetterExchange } =
+          this.resolveRetryQueue(
+            message.fields.routingKey,
+            message.fields.exchange,
+          );
         const retryQueue =
           nextRetryCount === 1
             ? baseRetryQueue
@@ -1039,6 +1225,7 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
             retryQueue,
             message.fields.routingKey,
             retryDelayMs,
+            deadLetterExchange,
           );
         }
         await this.publishToQueue(retryQueue, message, {
@@ -1071,13 +1258,14 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
     queue: string,
     routingKey: string,
     retryDelayMs: number,
+    deadLetterExchange: string = this.exchange,
   ): Promise<void> {
     if (!this.channel) {
       throw new Error('El canal RabbitMQ no está disponible.');
     }
     const args: Record<string, unknown> = {
       'x-message-ttl': retryDelayMs,
-      'x-dead-letter-exchange': this.exchange,
+      'x-dead-letter-exchange': deadLetterExchange,
     };
     if (
       routingKey &&

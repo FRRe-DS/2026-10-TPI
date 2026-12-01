@@ -143,6 +143,7 @@ describe('Códigos QR de viaje — API + Prisma + PostgreSQL temporal', () => {
       .http()
       .post('/api/v1/qr/validaciones')
       .set('Authorization', serviceJwt)
+      .set('Idempotency-Key', 'idem-qr-replaced-01')
       .send({ token: first.body.token, viajeId })
       .expect(409);
 
@@ -151,6 +152,7 @@ describe('Códigos QR de viaje — API + Prisma + PostgreSQL temporal', () => {
       .http()
       .post('/api/v1/qr/validaciones')
       .set('Authorization', serviceJwt)
+      .set('Idempotency-Key', 'idem-qr-wrong-trip-01')
       .send({ token: second.body.token, viajeId: 'trip-qr-equivocado' })
       .expect(422);
 
@@ -159,6 +161,7 @@ describe('Códigos QR de viaje — API + Prisma + PostgreSQL temporal', () => {
       .http()
       .post('/api/v1/qr/validaciones')
       .set('Authorization', serviceJwt)
+      .set('Idempotency-Key', 'idem-qr-not-found-01')
       .send({ token: 'qr_inexistente_000', viajeId })
       .expect(404);
 
@@ -176,6 +179,7 @@ describe('Códigos QR de viaje — API + Prisma + PostgreSQL temporal', () => {
       .http()
       .post('/api/v1/qr/validaciones')
       .set('Authorization', serviceJwt)
+      .set('Idempotency-Key', 'idem-qr-expired-01')
       .send({ token: 'qr_expirado_test', viajeId: 'trip-qr-exp-01' })
       .expect(422);
   });

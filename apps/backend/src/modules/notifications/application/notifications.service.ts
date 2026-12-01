@@ -8,9 +8,11 @@ import {
 import {
   EnviarNotificacionUnificadaDto,
   NotificationChannelDto,
-  SendNotificationDto,
 } from './dto/send-notification.dto';
-import { SendNotificationUseCase } from './use-cases/send-notification.use-case';
+import {
+  SendNotificationCommand,
+  SendNotificationUseCase,
+} from './use-cases/send-notification.use-case';
 import {
   NotificationLogRecord,
   NotificationLogRepositoryPort,
@@ -61,22 +63,108 @@ export interface NotificationSendResult {
   retryable?: boolean;
 }
 
+export interface EventRegistrationResult {
+  existing: boolean;
+  conflict: boolean;
+  receivedAt: string;
+}
+
 @Injectable()
 export class NotificationsService {
   private readonly logger = new Logger(NotificationsService.name);
+  private readonly processedEventFallback = new Map<
+    string,
+    { payloadHash: string; receivedAt: string }
+  >();
 
   constructor(
     private readonly sendNotificationUseCase: SendNotificationUseCase,
     private readonly notificationLogRepository: NotificationLogRepositoryPort,
   ) {}
 
+  async registerOrVerifyEvent(
+    eventId: string,
+    payloadHash: string,
+    receivedAtIso?: string,
+  ): Promise<EventRegistrationResult> {
+    const receivedAtDate = receivedAtIso ? new Date(receivedAtIso) : new Date();
+    const fallbackReceivedAt = receivedAtDate.toISOString();
+
+    if (
+      this.notificationLogRepository.findProcessedEvent &&
+      this.notificationLogRepository.createProcessedEvent
+    ) {
+      const existing =
+        await this.notificationLogRepository.findProcessedEvent(eventId);
+      if (existing) {
+        return {
+          existing: true,
+          conflict: existing.payloadHash !== payloadHash,
+          receivedAt: existing.receivedAt.toISOString(),
+        };
+      }
+
+      try {
+        const created =
+          await this.notificationLogRepository.createProcessedEvent({
+            eventId,
+            payloadHash,
+            receivedAt: receivedAtDate,
+          });
+        return {
+          existing: false,
+          conflict: false,
+          receivedAt: created.receivedAt.toISOString(),
+        };
+      } catch (error: any) {
+        if (error?.code === 'P2002' || String(error?.message).includes('unique')) {
+          const fresh =
+            await this.notificationLogRepository.findProcessedEvent(eventId);
+          if (fresh) {
+            return {
+              existing: true,
+              conflict: fresh.payloadHash !== payloadHash,
+              receivedAt: fresh.receivedAt.toISOString(),
+            };
+          }
+        }
+        throw error;
+      }
+    }
+
+    const existingFallback = this.processedEventFallback.get(eventId);
+    if (existingFallback) {
+      return {
+        existing: true,
+        conflict: existingFallback.payloadHash !== payloadHash,
+        receivedAt: existingFallback.receivedAt,
+      };
+    }
+
+    this.processedEventFallback.set(eventId, {
+      payloadHash,
+      receivedAt: fallbackReceivedAt,
+    });
+    return {
+      existing: false,
+      conflict: false,
+      receivedAt: fallbackReceivedAt,
+    };
+  }
+
   async send(
-    dto: SendNotificationDto,
+    dto: SendNotificationCommand,
     eventId?: string,
     retryPending = false,
     deferRetriesToQueue = false,
   ): Promise<NotificationSendResult> {
-    this.logger.log(`Enviando notificación [${dto.channel}] a: ${dto.recipient}`);
+    if (dto.failureReason) {
+      this.logger.warn(
+        `Registrando notificación [${dto.channel}] sin medio de entrega disponible para: ${dto.recipient}`,
+      );
+    } else {
+      this.logger.log(`Enviando notificación [${dto.channel}] a: ${dto.recipient}`);
+    }
     return this.sendNotificationUseCase.execute(
       dto,
       eventId,
@@ -85,24 +173,64 @@ export class NotificationsService {
     );
   }
 
-  async markFailed(eventId: string, reason: string): Promise<void> {
-    const log = await this.notificationLogRepository.findByEventId(eventId);
-    if (!log) {
+  async markFailed(
+    eventId: string,
+    reason: string,
+    recipientUserIds?: string[],
+  ): Promise<void> {
+    let logs: NotificationLogRecord[] = [];
+    if (
+      recipientUserIds &&
+      recipientUserIds.length > 0 &&
+      this.notificationLogRepository.findByEventAndRecipient
+    ) {
+      const results = await Promise.all(
+        recipientUserIds.map((userId) =>
+          this.notificationLogRepository.findByEventAndRecipient!(
+            eventId,
+            userId,
+          ),
+        ),
+      );
+      logs = results.filter(
+        (log): log is NotificationLogRecord => log !== null,
+      );
+    } else if (this.notificationLogRepository.findAllByEventId) {
+      logs = await this.notificationLogRepository.findAllByEventId(eventId);
+      if (recipientUserIds && recipientUserIds.length > 0) {
+        const targetSet = new Set(recipientUserIds);
+        logs = logs.filter(
+          (log) =>
+            (log.recipientUserId && targetSet.has(log.recipientUserId)) ||
+            targetSet.has(log.recipient),
+        );
+      }
+    } else {
+      const log = await this.notificationLogRepository.findByEventId(eventId);
+      if (log) {
+        logs = [log];
+      }
+    }
+
+    if (logs.length === 0) {
       this.logger.warn(
         `No existe NotificationLog para el evento agotado ${eventId}; se conserva en la DLQ.`,
       );
       return;
     }
-    if (log.status !== 'PENDING') {
-      return;
-    }
 
-    const update: UpdateNotificationLog = {
-      status: 'FAILED',
-      retryCount: log.retryCount,
-      lastError: reason,
-    };
-    await this.notificationLogRepository.update(log.id, update);
+    for (const log of logs) {
+      if (log.status !== 'PENDING') {
+        continue;
+      }
+
+      const update: UpdateNotificationLog = {
+        status: 'FAILED',
+        retryCount: log.retryCount,
+        lastError: reason,
+      };
+      await this.notificationLogRepository.update(log.id, update);
+    }
   }
 
   async getLogs(recipient?: string, status?: string) {
@@ -135,10 +263,7 @@ export class NotificationsService {
       );
     }
 
-    const recipient =
-      channel === NotificationChannelDto.EMAIL && !rawRecipient.includes('@')
-        ? `${rawRecipient}@notificaciones.m8.local`
-        : rawRecipient;
+    const recipient = rawRecipient.trim();
 
     const rawRefType = dto.referencia?.tipo ?? dto.referenceType;
     const referenceType = rawRefType
@@ -149,6 +274,9 @@ export class NotificationsService {
     const result = await this.send({
       channel,
       recipient,
+      ...(dto.destinatarioId?.trim()
+        ? { recipientUserId: dto.destinatarioId.trim() }
+        : {}),
       subject,
       content,
       referenceId,
@@ -259,6 +387,9 @@ export class NotificationsService {
       {
         channel: log.channel as NotificationChannelDto,
         recipient: log.recipient,
+        ...(log.recipientUserId
+          ? { recipientUserId: log.recipientUserId }
+          : {}),
         subject: log.subject,
         content: log.content,
         referenceId: log.referenceId,
@@ -305,7 +436,7 @@ export class NotificationsService {
       notificacionId: log.id,
       id: log.id,
       ...(log.eventId ? { eventoId: log.eventId } : {}),
-      destinatarioId: log.recipient,
+      destinatarioId: log.recipientUserId ?? log.recipient,
       recipient: log.recipient,
       canal: log.channel,
       channel: log.channel,

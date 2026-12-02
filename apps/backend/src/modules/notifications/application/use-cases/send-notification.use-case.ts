@@ -15,6 +15,8 @@ import { NotificationSenderPort } from '../../domain/ports/notification-sender.p
 export type SendNotificationCommand = SendNotificationDto & {
   recipientUserId?: string;
   failureReason?: string;
+  /** TipoEvento del contrato que originó el aviso (uso interno, no llega por API). */
+  eventType?: string;
 };
 
 @Injectable()
@@ -267,6 +269,7 @@ export class SendNotificationUseCase {
             lastError: errorMessage,
             referenceId: dto.referenceId,
             referenceType: dto.referenceType,
+            ...(dto.eventType ? { eventType: dto.eventType } : {}),
           });
     } catch (error: any) {
       // Manejo de condición de carrera si dos procesos intentan insertar el mismo (eventId, recipientUserId) en PostgreSQL (P2002)

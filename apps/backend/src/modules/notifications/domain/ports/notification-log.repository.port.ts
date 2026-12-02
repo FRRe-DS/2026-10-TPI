@@ -14,6 +14,8 @@ export interface CreateNotificationLog {
   lastError: string | null;
   referenceId?: string;
   referenceType?: string;
+  /** TipoEvento del contrato que originó el aviso (vacío en envíos directos). */
+  eventType?: string | null;
 }
 
 export type UpdateNotificationLog = Pick<
@@ -31,6 +33,14 @@ export interface NotificationLogRecord extends CreateNotificationLog {
 export interface NotificationLogFilters {
   recipient?: string;
   status?: NotificationStatus;
+  channel?: string;
+  referenceId?: string;
+  eventType?: string;
+}
+
+export interface NotificationLogPage {
+  items: NotificationLogRecord[];
+  total: number;
 }
 
 export interface ProcessedEventRecord {
@@ -53,6 +63,12 @@ export abstract class NotificationLogRepositoryPort {
   findAllByEventId?(eventId: string): Promise<NotificationLogRecord[]>;
   findById?(id: string): Promise<NotificationLogRecord | null>;
   abstract findMany(filters?: NotificationLogFilters): Promise<NotificationLogRecord[]>;
+  /** Filtra y pagina en la base; devuelve también el total sin paginar. */
+  findPage?(
+    filters: NotificationLogFilters,
+    page: number,
+    size: number,
+  ): Promise<NotificationLogPage>;
   findProcessedEvent?(eventId: string): Promise<ProcessedEventRecord | null>;
   createProcessedEvent?(
     event: Omit<ProcessedEventRecord, 'receivedAt'> & { receivedAt?: Date },

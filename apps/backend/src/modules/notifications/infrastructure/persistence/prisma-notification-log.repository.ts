@@ -3,6 +3,7 @@ import { PrismaService } from '../../../../common/prisma.service';
 import {
   CreateNotificationLog,
   NotificationLogFilters,
+  NotificationLogPage,
   NotificationLogRecord,
   NotificationLogRepositoryPort,
   ProcessedEventRecord,
@@ -29,6 +30,7 @@ export class PrismaNotificationLogRepository extends NotificationLogRepositoryPo
         lastError: log.lastError,
         referenceId: log.referenceId,
         referenceType: log.referenceType,
+        ...(log.eventType ? { eventType: log.eventType } : {}),
       },
     });
   }
@@ -85,20 +87,45 @@ export class PrismaNotificationLogRepository extends NotificationLogRepositoryPo
 
   async findMany(filters: NotificationLogFilters = {}): Promise<NotificationLogRecord[]> {
     return this.prisma.notificationLog.findMany({
-      where: {
-        ...(filters.recipient
-          ? {
-              OR: [
-                { recipientUserId: filters.recipient },
-                { recipient: { contains: filters.recipient } },
-              ],
-            }
-          : {}),
-        status: filters.status as any,
-      },
+      where: this.buildWhere(filters),
       orderBy: { createdAt: 'desc' },
       take: 50,
     }) as any;
+  }
+
+  async findPage(
+    filters: NotificationLogFilters,
+    page: number,
+    size: number,
+  ): Promise<NotificationLogPage> {
+    const where = this.buildWhere(filters);
+    const [items, total] = await this.prisma.$transaction([
+      this.prisma.notificationLog.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip: page * size,
+        take: size,
+      }),
+      this.prisma.notificationLog.count({ where }),
+    ]);
+    return { items: items as any, total };
+  }
+
+  private buildWhere(filters: NotificationLogFilters) {
+    return {
+      ...(filters.recipient
+        ? {
+            OR: [
+              { recipientUserId: filters.recipient },
+              { recipient: { contains: filters.recipient } },
+            ],
+          }
+        : {}),
+      ...(filters.status ? { status: filters.status as any } : {}),
+      ...(filters.channel ? { channel: filters.channel as any } : {}),
+      ...(filters.referenceId ? { referenceId: filters.referenceId } : {}),
+      ...(filters.eventType ? { eventType: filters.eventType } : {}),
+    };
   }
 
   async findProcessedEvent(eventId: string): Promise<ProcessedEventRecord | null> {

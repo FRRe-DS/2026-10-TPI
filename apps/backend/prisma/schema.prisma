@@ -1,5 +1,5 @@
 // Prisma Schema para M8: Notificaciones, Documentos y Soporte
-// Compatible 100% con PostgreSQL local (Docker) y Supabase Cloud
+// PostgreSQL 16 (Docker Compose)
 
 datasource db {
   provider  = "postgresql"
@@ -39,6 +39,7 @@ model NotificationLog {
   lastError       String?             @db.Text
   referenceId     String?             // tripId o reservationId
   referenceType   String?             // TRIP, RESERVATION
+  eventType       String?             // TipoEvento del contrato que originó el aviso
   createdAt       DateTime            @default(now())
   updatedAt       DateTime            @updatedAt
 
@@ -47,6 +48,7 @@ model NotificationLog {
   @@index([recipient])
   @@index([status])
   @@index([referenceId])
+  @@index([eventType])
 }
 
 /// Agenda de contactos propia de M8 (RF-8.1, RF-8.2, RNF-19).
@@ -82,7 +84,7 @@ model DocumentReceipt {
   passengerId String
   amount      Decimal  @db.Decimal(10, 2)
   currency    String   @default("ARS")
-  fileUrl     String?  // URL local o Supabase Storage
+  fileUrl     String?  // No se usa: el PDF se regenera al descargarlo
   metadata    Json?    // Desglose de origen, destino, conductor, impuestos
   createdAt   DateTime @default(now())
 

@@ -44,6 +44,7 @@ import {
   isM6NativeEventCandidate,
   mapM6EventEnvelope,
 } from './m6-event.mapper';
+import { normalizarTipoEvento, tipoEventoDesdeClave } from '../../domain/event-types';
 
 const EVENTO_TIPOS: readonly EventoEntrada['tipo'][] = [
   'VIAJE_SOLICITADO',
@@ -662,6 +663,7 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
       content: string;
       referenceId: string;
       referenceType: 'TRIP' | 'RESERVATION';
+      eventType?: string;
     };
   } | null {
     if (!this.isRecord(value)) {
@@ -773,6 +775,7 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
         content,
         referenceId,
         referenceType,
+        eventType: tipoEventoDesdeClave(event.eventType),
       },
     };
   }
@@ -1092,6 +1095,9 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
               content,
               referenceId,
               referenceType,
+              ...(normalizarTipoEvento(event.tipo)
+                ? { eventType: normalizarTipoEvento(event.tipo) }
+                : {}),
               ...(shouldAttachPdf && pdfAttachment
                 ? { attachments: [pdfAttachment] }
                 : {}),

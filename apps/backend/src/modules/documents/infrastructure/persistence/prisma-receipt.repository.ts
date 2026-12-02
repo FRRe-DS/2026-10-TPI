@@ -8,6 +8,7 @@ import {
   ReceiptRecord,
   ReceiptRepositoryPort,
 } from '../../domain/ports/receipt.repository.port';
+import { maskSensitiveText } from '../../../../common/privacy-masking.util';
 import * as crypto from 'crypto';
 
 /**
@@ -59,7 +60,7 @@ export class PrismaReceiptRepository implements ReceiptRepositoryPort {
                 incomingMotivo,
               );
               this.logger.log(
-                `Comprobante ya existe para paymentId=${data.paymentId} (${existingRecord.receiptCode}). Devolviendo existente.`,
+                `Comprobante ya existe para paymentId=${maskSensitiveText(data.paymentId)} (${existingRecord.receiptCode}). Devolviendo existente.`,
               );
               return existingRecord;
             }
@@ -105,7 +106,7 @@ export class PrismaReceiptRepository implements ReceiptRepositoryPort {
               incomingMotivo,
             );
             this.logger.log(
-              `Comprobante ya existe para tripId=${data.tripId} (${existingForFamily.receiptCode}). Devolviendo existente.`,
+              `Comprobante ya existe para tripId=${maskSensitiveText(data.tripId)} (${existingForFamily.receiptCode}). Devolviendo existente.`,
             );
             return existingForFamily;
           }
@@ -130,7 +131,7 @@ export class PrismaReceiptRepository implements ReceiptRepositoryPort {
           });
 
           this.logger.log(
-            `Comprobante creado exitosamente: ${created.receiptCode} para tripId=${data.tripId}`,
+            `Comprobante creado exitosamente: ${created.receiptCode} para tripId=${maskSensitiveText(data.tripId)}`,
           );
 
           return this.toRecord(created);

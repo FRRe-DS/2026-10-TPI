@@ -5,6 +5,7 @@ import {
 } from '../../domain/ports/receipt.repository.port';
 import { GenerateReceiptPdfUseCase } from './generate-receipt-pdf.use-case';
 import { RegisterReceiptUseCase } from './register-receipt.use-case';
+import { maskSensitiveText } from '../../../../common/privacy-masking.util';
 
 export interface IssuedReceipt {
   /** Comprobante persistido (nuevo o el ya existente para ese viaje). */
@@ -64,13 +65,13 @@ export class IssueReceiptUseCase {
       this.assertValidPdf(pdf);
 
       this.logger.log(
-        `PDF generado para el comprobante ${receipt.receiptCode} (viaje ${receipt.tripId}, ${pdf.length} bytes)`,
+        `PDF generado para el comprobante ${receipt.receiptCode} (viaje ${maskSensitiveText(receipt.tripId)}, ${pdf.length} bytes)`,
       );
       return { receipt, pdf };
     } catch (error) {
       const pdfError = error instanceof Error ? error.message : String(error);
       this.logger.error(
-        `No se pudo generar el PDF del comprobante ${receipt.receiptCode} (viaje ${receipt.tripId}): ${pdfError}`,
+        `No se pudo generar el PDF del comprobante ${receipt.receiptCode} (viaje ${maskSensitiveText(receipt.tripId)}): ${maskSensitiveText(pdfError)}`,
       );
       return { receipt, pdf: null, pdfError };
     }

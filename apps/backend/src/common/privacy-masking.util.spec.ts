@@ -56,6 +56,19 @@ describe('privacy-masking.util (RNF-19 Privacidad y Enmascaramiento)', () => {
       expect(maskSensitiveText(safeLog)).toBe(safeLog);
     });
 
+    it('debe enmascarar montos monetarios y direcciones privadas en textos de log', () => {
+      const rawLog =
+        'Reintegro de ARS 4500.50 o $ 12500.00 para domicilio Av. Siempre Viva 742 y Calle Falsa 123';
+      const masked = maskSensitiveText(rawLog);
+
+      expect(masked).not.toContain('4500.50');
+      expect(masked).not.toContain('12500.00');
+      expect(masked).toContain('[MONTO-ENMASCARADO]');
+      expect(masked).not.toContain('Siempre Viva 742');
+      expect(masked).not.toContain('Calle Falsa 123');
+      expect(masked).toContain('[DIRECCION-ENMASCARADA]');
+    });
+
     it('ejecuta en tiempo lineal ante entradas patológicas sin sufrir ReDoS', () => {
       const evil = 'a@' + 'a.'.repeat(5000) + '!';
       const start = Date.now();

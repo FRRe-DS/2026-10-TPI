@@ -177,6 +177,7 @@ async function main() {
     titulo('4. Tests del código');
     const tests = [
       ['npm-ci', 'Dependencias (npm ci)', ['ci', '--no-audit', '--no-fund']],
+      ['contratos', 'Contratos compartidos (@g10-m8/contracts)', ['run', 'build', '--workspace=@g10-m8/contracts']],
       ['prisma', 'Cliente de Prisma', ['run', 'prisma:generate']],
       ['unit', 'Tests unitarios', ['test']],
       ['integracion', 'Tests de integración (Testcontainers)', ['run', 'test:integration']],

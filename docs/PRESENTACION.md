@@ -50,7 +50,7 @@ Keycloak y guarda los IDs en `integracion/m6-grupo12/.presentacion.json`:
 2. **Mailpit**: http://localhost:8025 (los correos llegan en vivo)
 3. **RabbitMQ**: http://localhost:15672 (`guest`/`guest`), en *Exchanges → m6.events* y *Queues*
 4. **Swagger de M8**: http://localhost:3000/api/docs
-5. **Swagger de M6**: http://localhost:3006/api/docs
+5. **Swagger de M6**: http://localhost:3006/docs
 
 Además, una terminal en la raíz del repo con letra grande.
 

@@ -27,7 +27,7 @@ import { copyFileSync, createWriteStream, existsSync, mkdirSync, readFileSync } 
 import { connect } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { leerEnv, levantar } from './levantar.mjs';
+import { levantar, puertos } from './levantar.mjs';
 
 const DIR = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(DIR, '..', '..');
@@ -127,12 +127,12 @@ async function requisitos() {
   if (nuestros.length > 0) {
     anotar('Puertos', true, `el entorno ya está corriendo (${nuestros.length} contenedores)`);
   } else {
-    const env = { ...leerEnv(), ...process.env };
+    const p = puertos();
     const ports = {
-      [env.POSTGRES_PORT || '5432']: 'Postgres de M8 (POSTGRES_PORT)',
+      [p.postgres]: 'Postgres de M8 (POSTGRES_PORT)',
       3000: 'API de M8', 5173: 'panel de M8', 6379: 'Redis', 5672: 'RabbitMQ', 15672: 'consola de RabbitMQ',
-      1025: 'SMTP de Mailpit', 8025: 'Mailpit', [env.KEYCLOAK_PORT || '8081']: 'Keycloak (KEYCLOAK_PORT)',
-      [env.M6_PORT || '3006']: 'API de M6 (M6_PORT)',
+      1025: 'SMTP de Mailpit', 8025: 'Mailpit', [p.keycloak]: 'Keycloak (KEYCLOAK_PORT)',
+      [p.m6]: 'API de M6 (M6_PORT)',
     };
     const ocupados = [];
     for (const [port, uso] of Object.entries(ports)) {

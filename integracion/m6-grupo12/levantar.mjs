@@ -27,7 +27,9 @@ const ROOT = resolve(DIR, '..', '..');
 const REPO = join(DIR, '.m6-repo');
 const M6_REPO_URL = 'https://github.com/FRRe-DS/2026-12-TPI.git';
 // Último commit de M6 verificado con este entorno
-const M6_REF = process.env.M6_REF || '2dc7b57';
+const M6_REF_PROBADO = '2dc7b57';
+// Solo un commit, rama o tag (nunca texto libre del entorno en los mensajes).
+const M6_REF = /^[\w./-]{1,100}$/.test(process.env.M6_REF ?? '') ? process.env.M6_REF : M6_REF_PROBADO;
 
 export const SERVICES = [
   'postgres', 'redis', 'rabbitmq', 'mailpit', 'backend', 'frontend',
@@ -46,12 +48,17 @@ export function leerEnv() {
   return vars;
 }
 
+/** Un puerto válido o el valor por defecto (nunca se arma un mensaje con texto libre del entorno). */
+const puerto = (valor, porDefecto) =>
+  /^\d{1,5}$/.test(String(valor ?? '').trim()) ? Number(valor) : porDefecto;
+
+/** Puertos publicados en el host: variable de entorno, si no el .env, si no el de siempre. */
 export function puertos() {
-  const env = { ...leerEnv(), ...process.env };
+  const archivo = leerEnv();
   return {
-    postgres: env.POSTGRES_PORT || '5432',
-    keycloak: env.KEYCLOAK_PORT || '8081',
-    m6: env.M6_PORT || '3006',
+    postgres: puerto(process.env.POSTGRES_PORT ?? archivo.POSTGRES_PORT, 5432),
+    keycloak: puerto(process.env.KEYCLOAK_PORT ?? archivo.KEYCLOAK_PORT, 8081),
+    m6: puerto(process.env.M6_PORT ?? archivo.M6_PORT, 3006),
   };
 }
 
@@ -160,7 +167,7 @@ Listo. Servicios:
   M8 API + Swagger   http://localhost:3000/api/docs
   Panel de M8        http://localhost:5173
   M6 API (Grupo 12)  http://localhost:${p.m6}   (Swagger en /docs)
-  Keycloak (M1)      http://localhost:${p.keycloak}  (admin / ${process.env.KEYCLOAK_ADMIN_PASSWORD || 'ds2026'})
+  Keycloak (M1)      http://localhost:${p.keycloak}  (admin / ds2026, salvo que se cambie KEYCLOAK_ADMIN_PASSWORD)
   RabbitMQ           http://localhost:15672  (guest / guest)
   Mailpit            http://localhost:8025
 

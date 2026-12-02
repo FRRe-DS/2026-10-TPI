@@ -23,8 +23,10 @@ import {
   ApiResponse,
   ApiParam,
   ApiQuery,
+  ApiHeader,
 } from '@nestjs/swagger';
 import { DocumentsService } from '../../application/documents.service';
+import { QrReplacedException } from '../../domain/exceptions/qr-replaced.exception';
 import {
   GenerateQrDto,
   VerifyQrDto,
@@ -66,8 +68,6 @@ import { AuthenticatedIdentity, CurrentUser, Roles } from '../../../../common/au
 @Controller()
 export class DocumentsController {
   private readonly idempotencyStore = new Map<string, { hash: string; response: any }>();
-  private readonly activeQrByTrip = new Map<string, string>();
-  private readonly replacedQrTokens = new Set<string>();
 
   constructor(
     private readonly documentsService: DocumentsService,
@@ -94,9 +94,21 @@ export class DocumentsController {
   @ApiResponse({ status: 200, description: 'Código QR verificado y consumido exitosamente' })
   @ApiResponse({ status: 400, description: 'El código QR no corresponde al viaje especificado' })
   @ApiResponse({ status: 404, description: 'Código QR no encontrado o inválido' })
+  @ApiResponse({ status: 409, description: 'Código QR reemplazado por uno más reciente para el mismo viaje' })
   @ApiResponse({ status: 410, description: 'Código QR ya utilizado o expirado (TTL agotado)' })
   async verifyQr(@Body() dto: VerifyQrDto) {
-    return this.documentsService.verifyQr(dto);
+    try {
+      return await this.documentsService.verifyQr(dto);
+    } catch (error) {
+      if (error instanceof QrReplacedException) {
+        throw new ConflictException({
+          type: error.type,
+          title: error.title,
+          detail: error.message,
+        });
+      }
+      throw error;
+    }
   }
 
   // ─── Comprobantes (Rutas Originales G10) ────────────────────────────────────
@@ -208,11 +220,23 @@ export class DocumentsController {
   @Post('viajes/:viajeId/qr')
   @Roles('CLIENTE', 'SERVICIO')
   @HttpCode(HttpStatus.CREATED)
+  @ApiBearerAuth()
   @ApiOperation({
     summary: 'Generar el QR de verificación de un viaje (RF-8.3 - Contrato Coordinado)',
+    description:
+      'Genera un nuevo código QR vigente para el viaje. Si existía un QR previo no consumido, pasa a estado REEMPLAZADO.',
   })
   @ApiParam({ name: 'viajeId', description: 'Identificador del viaje' })
+  @ApiHeader({
+    name: 'Idempotency-Key',
+    required: false,
+    description: 'Clave de idempotencia (1-255 caracteres)',
+  })
   @ApiResponse({ status: 201, description: 'QR generado exitosamente' })
+  @ApiResponse({ status: 400, description: 'Datos de entrada inválidos' })
+  @ApiResponse({ status: 401, description: 'No autenticado' })
+  @ApiResponse({ status: 403, description: 'Sin permiso para generar QR de este cliente' })
+  @ApiResponse({ status: 422, description: 'Conflicto de idempotencia o regla de negocio' })
   async generarQrViaje(
     @Param('viajeId') viajeId: string,
     @Body() dto: GenerarQrViajeDto,
@@ -245,19 +269,11 @@ export class DocumentsController {
       return cached;
     }
 
-    // Si el viaje ya tenía un QR vigente, GenerateQrUseCase lo marca como REEMPLAZADO en Redis
-    const previousToken = this.activeQrByTrip.get(viajeId);
-    if (previousToken) {
-      this.replacedQrTokens.add(previousToken);
-    }
-
     const result = await this.documentsService.generateQr({
       tripId: viajeId,
       passengerId,
       ttlSeconds,
     });
-
-    this.activeQrByTrip.set(viajeId, result.token);
 
     const base64Raw = result.qrDataUrl.replace(/^data:image\/png;base64,/, '');
 
@@ -282,10 +298,17 @@ export class DocumentsController {
   @Post('qr/validaciones')
   @Roles('SERVICIO')
   @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth()
   @ApiOperation({
     summary: 'Validar y consumir un QR (RF-8.3 / RF-6.4 - Contrato Coordinado)',
   })
+  @ApiHeader({
+    name: 'Idempotency-Key',
+    required: true,
+    description: 'Clave de idempotencia obligatoria (1-255 caracteres; admite la clave determinista de 72 de M6)',
+  })
   @ApiResponse({ status: 200, description: 'QR válido y consumido' })
+  @ApiResponse({ status: 400, description: 'Datos de entrada inválidos' })
   @ApiResponse({ status: 401, description: 'No autenticado (token ausente, expirado o firma inválida)' })
   @ApiResponse({ status: 403, description: 'Sin permiso (se requiere rol SERVICIO)' })
   @ApiResponse({ status: 404, description: 'El token no existe' })
@@ -329,16 +352,6 @@ export class DocumentsController {
         tripId,
       });
 
-      // Respaldo en caso de pruebas unitarias del controlador con DocumentsService mockeado
-      if (this.replacedQrTokens.has(token)) {
-        throw new ConflictException({
-          type: '/errores/qr-reemplazado',
-          title: 'El QR fue reemplazado',
-          detail:
-            'El código QR fue reemplazado por uno más reciente para el mismo viaje y ya no es válido.',
-        });
-      }
-
       const response = {
         qrId: result.qrId ?? crypto.randomUUID(),
         viajeId: result.tripId,
@@ -355,6 +368,13 @@ export class DocumentsController {
       await saveIdempotency(this.idempotencyStore, this.redis, 'qr-val', idempotencyKey, hash, response);
       return response;
     } catch (error) {
+      if (error instanceof QrReplacedException) {
+        throw new ConflictException({
+          type: error.type,
+          title: error.title,
+          detail: error.message,
+        });
+      }
       // Mapeo de errores de dominio según contrato coordinado (409 ya usado, 422 expirado o viajeId distinto)
       if (error instanceof GoneException) {
         const msg = error.message || '';

@@ -1,12 +1,9 @@
+import { Logger } from '@nestjs/common';
 import { VerifyQrUseCase } from './verify-qr.use-case';
 import { QrTokenRepositoryPort, QrTokenRecord } from '../../domain/ports/qr-token.repository.port';
+import { QrReplacedException } from '../../domain/exceptions/qr-replaced.exception';
 import { RedisService } from '../../../../common/redis.service';
-import {
-  BadRequestException,
-  ConflictException,
-  GoneException,
-  NotFoundException,
-} from '@nestjs/common';
+import { BadRequestException, GoneException, NotFoundException } from '@nestjs/common';
 
 describe('VerifyQrUseCase (Unit Tests)', () => {
   let useCase: VerifyQrUseCase;
@@ -16,28 +13,32 @@ describe('VerifyQrUseCase (Unit Tests)', () => {
   beforeEach(() => {
     mockRepo = {
       save: jest.fn(),
+      saveAndReplacePrevious: jest.fn(),
       findByToken: jest.fn(),
       markAsUsed: jest.fn(),
     };
 
     mockRedis = {
       set: jest.fn(),
-      get: jest.fn(),
+      get: jest.fn().mockResolvedValue(null),
       getDel: jest.fn().mockResolvedValue('value'),
-      del: jest.fn(),
+      del: jest.fn().mockResolvedValue(undefined),
+      compareAndDel: jest.fn().mockResolvedValue(true),
     } as any;
 
     useCase = new VerifyQrUseCase(mockRepo, mockRedis);
   });
 
-  it('debe validar y consumir exitosamente un token válido', async () => {
+  it('debe validar y consumir exitosamente un token válido sin exponer el token completo ni el tripId en logs', async () => {
+    const token = 'qr_0123456789abcdef0123456789abcdef0123456789abcdef';
     const validRecord: QrTokenRecord = {
       id: 'uuid-1',
-      token: 'qr_trip-1_valid',
+      token,
       tripId: 'trip-1',
       passengerId: 'pass-1',
       isUsed: false,
       usedAt: null,
+      replacedAt: null,
       expiresAt: new Date(Date.now() + 60000),
       createdAt: new Date(),
     };
@@ -45,16 +46,117 @@ describe('VerifyQrUseCase (Unit Tests)', () => {
     mockRepo.findByToken.mockResolvedValue(validRecord);
     mockRepo.markAsUsed.mockResolvedValue(true);
 
-    const result = await useCase.execute({
-      token: 'qr_trip-1_valid',
+    const logSpy = jest.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
+    try {
+      const result = await useCase.execute({
+        token,
+        tripId: 'trip-1',
+      });
+
+      expect(result.valid).toBe(true);
+      expect(result.tripId).toBe('trip-1');
+      expect(result.token).toBe(token);
+      expect(mockRepo.markAsUsed).toHaveBeenCalledWith(token, expect.any(Date));
+      expect(mockRedis.getDel).toHaveBeenCalledWith(`qr:${token}`);
+      expect(mockRedis.compareAndDel).toHaveBeenCalledWith(
+        'trip:trip-1:active_token',
+        token,
+      );
+
+      const logged = JSON.stringify(logSpy.mock.calls);
+      expect(logged).toContain('qr_***_cdef');
+      expect(logged).not.toContain(token);
+      expect(logged).not.toContain('trip-1');
+    } finally {
+      logSpy.mockRestore();
+    }
+  });
+
+  it('debe lanzar QrReplacedException si el registro en PostgreSQL tiene replacedAt (incluso sin Redis)', async () => {
+    const replacedRecord: QrTokenRecord = {
+      id: 'uuid-rep',
+      token: 'qr_trip-1_old',
       tripId: 'trip-1',
+      passengerId: 'pass-1',
+      isUsed: false,
+      usedAt: null,
+      replacedAt: new Date(),
+      expiresAt: new Date(Date.now() + 60000),
+      createdAt: new Date(),
+    };
+
+    mockRepo.findByToken.mockResolvedValue(replacedRecord);
+    mockRedis.get.mockResolvedValue(null);
+
+    await expect(
+      useCase.execute({ token: 'qr_trip-1_old', tripId: 'trip-1' }),
+    ).rejects.toThrow(QrReplacedException);
+    expect(mockRepo.markAsUsed).not.toHaveBeenCalled();
+  });
+
+  it('debe lanzar QrReplacedException si Redis indica estado REEMPLAZADO o active_token distinto', async () => {
+    const validRecord: QrTokenRecord = {
+      id: 'uuid-1',
+      token: 'qr_trip-1_old',
+      tripId: 'trip-1',
+      passengerId: 'pass-1',
+      isUsed: false,
+      usedAt: null,
+      replacedAt: null,
+      expiresAt: new Date(Date.now() + 60000),
+      createdAt: new Date(),
+    };
+
+    mockRepo.findByToken.mockResolvedValue(validRecord);
+    mockRedis.get.mockImplementation(async (key: string) => {
+      if (key === 'trip:trip-1:active_token') return 'qr_trip-1_newer';
+      return null;
     });
 
-    expect(result.valid).toBe(true);
-    expect(result.tripId).toBe('trip-1');
-    expect(result.token).toBe('qr_trip-1_valid');
-    expect(mockRepo.markAsUsed).toHaveBeenCalledWith('qr_trip-1_valid', expect.any(Date));
-    expect(mockRedis.getDel).toHaveBeenCalledWith('qr:qr_trip-1_valid');
+    await expect(
+      useCase.execute({ token: 'qr_trip-1_old', tripId: 'trip-1' }),
+    ).rejects.toThrow(QrReplacedException);
+  });
+
+  it('debe priorizar GoneException sobre QrReplacedException si el token ya fue usado', async () => {
+    const usedAndReplaced: QrTokenRecord = {
+      id: 'uuid-used',
+      token: 'qr_trip-1_used',
+      tripId: 'trip-1',
+      passengerId: 'pass-1',
+      isUsed: true,
+      usedAt: new Date(),
+      replacedAt: new Date(),
+      expiresAt: new Date(Date.now() + 60000),
+      createdAt: new Date(),
+    };
+    mockRepo.findByToken.mockResolvedValue(usedAndReplaced);
+
+    await expect(
+      useCase.execute({ token: 'qr_trip-1_used', tripId: 'trip-1' }),
+    ).rejects.toThrow(GoneException);
+  });
+
+  it('debe lanzar QrReplacedException si pierde una carrera TOCTOU contra un reemplazo concurrente', async () => {
+    const initialRecord: QrTokenRecord = {
+      id: 'uuid-race',
+      token: 'qr_trip-1_race',
+      tripId: 'trip-1',
+      passengerId: 'pass-1',
+      isUsed: false,
+      usedAt: null,
+      replacedAt: null,
+      expiresAt: new Date(Date.now() + 60000),
+      createdAt: new Date(),
+    };
+    mockRepo.findByToken
+      .mockResolvedValueOnce(initialRecord)
+      .mockResolvedValueOnce({ ...initialRecord, replacedAt: new Date() });
+    mockRepo.markAsUsed.mockResolvedValue(false);
+
+    await expect(
+      useCase.execute({ token: 'qr_trip-1_race', tripId: 'trip-1' }),
+    ).rejects.toThrow(QrReplacedException);
   });
 
   it('debe lanzar GoneException si markAsUsed retorna false (competencia por consumo atómico - RNF-08)', async () => {
@@ -113,108 +215,5 @@ describe('VerifyQrUseCase (Unit Tests)', () => {
         tripId: 'trip-different',
       }),
     ).rejects.toThrow(BadRequestException);
-  });
-
-  it('debe lanzar ConflictException (409 /errores/qr-reemplazado) si el token en Redis tiene estado REEMPLAZADO', async () => {
-    const oldRecord: QrTokenRecord = {
-      id: 'uuid-old',
-      token: 'qr_trip-1_old',
-      tripId: 'trip-1',
-      passengerId: 'pass-1',
-      isUsed: false,
-      usedAt: null,
-      expiresAt: new Date(Date.now() + 60000),
-      createdAt: new Date(),
-    };
-
-    mockRepo.findByToken.mockResolvedValue(oldRecord);
-    mockRedis.get.mockImplementation(async (key: string) => {
-      if (key === 'qr:qr_trip-1_old') {
-        return JSON.stringify({
-          token: 'qr_trip-1_old',
-          tripId: 'trip-1',
-          passengerId: 'pass-1',
-          expiresAt: oldRecord.expiresAt.toISOString(),
-          isUsed: false,
-          estado: 'REEMPLAZADO',
-        });
-      }
-      return null;
-    });
-
-    try {
-      await useCase.execute({
-        token: 'qr_trip-1_old',
-        tripId: 'trip-1',
-      });
-      fail('Debió lanzar ConflictException');
-    } catch (err: any) {
-      expect(err).toBeInstanceOf(ConflictException);
-      expect(err.getStatus()).toBe(409);
-      expect(err.getResponse()).toEqual(
-        expect.objectContaining({
-          type: '/errores/qr-reemplazado',
-          title: 'El QR fue reemplazado',
-        }),
-      );
-    }
-
-    expect(mockRepo.markAsUsed).not.toHaveBeenCalled();
-  });
-
-  it('debe lanzar ConflictException (409 /errores/qr-reemplazado) si trip:{viajeId}:active_token en Redis apunta a un token más reciente', async () => {
-    const oldRecord: QrTokenRecord = {
-      id: 'uuid-old-2',
-      token: 'qr_trip-2_old',
-      tripId: 'trip-2',
-      passengerId: 'pass-1',
-      isUsed: false,
-      usedAt: null,
-      expiresAt: new Date(Date.now() + 60000),
-      createdAt: new Date(),
-    };
-
-    mockRepo.findByToken.mockResolvedValue(oldRecord);
-    mockRedis.get.mockImplementation(async (key: string) => {
-      if (key === 'trip:trip-2:active_token') {
-        return 'qr_trip-2_newer';
-      }
-      return null;
-    });
-
-    await expect(
-      useCase.execute({
-        token: 'qr_trip-2_old',
-        tripId: 'trip-2',
-      }),
-    ).rejects.toThrow(ConflictException);
-
-    expect(mockRepo.markAsUsed).not.toHaveBeenCalled();
-  });
-
-  it('RNF-19: debe enmascarar el token opaco en los logs de consola al verificar un QR válido', async () => {
-    const secretToken = 'qr_trip-priv_0123456789abcdef0123456789abcdef';
-    const validRecord: QrTokenRecord = {
-      id: 'uuid-priv',
-      token: secretToken,
-      tripId: 'trip-priv',
-      passengerId: 'pass-secret-999',
-      isUsed: false,
-      usedAt: null,
-      expiresAt: new Date(Date.now() + 60000),
-      createdAt: new Date(),
-    };
-
-    mockRepo.findByToken.mockResolvedValue(validRecord);
-    mockRepo.markAsUsed.mockResolvedValue(true);
-    const logSpy = jest.spyOn((useCase as any).logger, 'log');
-
-    await useCase.execute({
-      token: secretToken,
-      tripId: 'trip-priv',
-    });
-
-    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('token=qr_***_cdef'));
-    expect(logSpy).not.toHaveBeenCalledWith(expect.stringContaining(secretToken));
   });
 });

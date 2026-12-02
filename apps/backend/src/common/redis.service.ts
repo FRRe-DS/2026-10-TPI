@@ -113,6 +113,27 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  async compareAndDel(key: string, expectedValue: string): Promise<boolean> {
+    let deletedInMem = false;
+    const item = this.getFromFallback(key);
+    if (item === expectedValue) {
+      this.fallbackMemory.delete(key);
+      deletedInMem = true;
+    }
+
+    if (this.client && this.isReady) {
+      try {
+        const script =
+          "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
+        const res = await this.client.eval(script, 1, key, expectedValue);
+        return Number(res) > 0;
+      } catch {
+        this.logger.warn('Fallo en compareAndDel de Redis, usando memoria de respaldo');
+      }
+    }
+    return deletedInMem;
+  }
+
   async ping(): Promise<boolean> {
     if (!this.client || !this.isReady) return false;
     try {

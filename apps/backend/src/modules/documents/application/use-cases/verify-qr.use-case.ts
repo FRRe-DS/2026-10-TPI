@@ -5,17 +5,19 @@ import {
   NotFoundException,
   GoneException,
   BadRequestException,
-  ConflictException,
 } from '@nestjs/common';
 import { VerifyQrDto } from '../dto/documents.dto';
 import {
   QrTokenRepositoryPort,
   QR_TOKEN_REPOSITORY_PORT,
 } from '../../domain/ports/qr-token.repository.port';
+import { QrReplacedException } from '../../domain/exceptions/qr-replaced.exception';
+import { CachedQrPayload } from '../types/qr-cache.types';
 import { RedisService } from '../../../../common/redis.service';
-import { maskQrToken, sanitizeTripIdForQrToken } from '../../../../common/privacy-masking.util';
+import { maskQrToken } from '../../../../common/privacy-masking.util';
 
 export interface VerifyQrResult {
+  /** Identificador persistido del QR (`qrId` del contrato). */
   qrId?: string;
   valid: boolean;
   tripId: string;
@@ -31,14 +33,12 @@ export interface VerifyQrResult {
  * 1. Token o tripId faltantes => 400 Bad Request.
  * 2. Token inexistente en persistencia y caché => 404 Not Found.
  * 3. Token no correspondiente al viaje indicado => 400 Bad Request.
- * 4. Token en estado REEMPLAZADO (o superado por un nuevo trip:{viajeId}:active_token) =>
- *    409 Conflict (/errores/qr-reemplazado).
- * 5. Token ya consumido previamente o expirado => 410 Gone.
- * 6. Consumo atómico (RNF-08):
+ * 4. Token ya consumido previamente o expirado => 410 Gone.
+ * 5. Consumo atómico (RNF-08):
  *    Se ejecuta markAsUsed condicionalmente sobre la persistencia. Si dos solicitudes
  *    concurrentes intentan validar el mismo token simultáneamente, el motor garantiza
  *    que solo una consiga count > 0; la perdedora recibe false y lanza 410 Gone.
- * 7. Se elimina la clave en Redis con getDel para invalidar la caché inmediatamente.
+ * 6. Se elimina la clave en Redis con getDel para invalidar la caché inmediatamente.
  */
 @Injectable()
 export class VerifyQrUseCase {
@@ -58,19 +58,15 @@ export class VerifyQrUseCase {
       throw new BadRequestException('Token y tripId son obligatorios.');
     }
 
-    // 1. Consultar persistencia y estado efímero en Redis
+    // 1. Consultar persistencia y estado en Redis
     const tokenRecord = await this.qrTokenRepo.findByToken(token);
     const cached = await this.redis.get(`qr:${token}`);
-    let cachedData: any = null;
+    let cachedData: CachedQrPayload | null = null;
     if (cached) {
-      if (cached === 'REEMPLAZADO') {
-        cachedData = { token, tripId, estado: 'REEMPLAZADO' };
-      } else {
-        try {
-          cachedData = JSON.parse(cached);
-        } catch {
-          // Ignorar error de parsing en caché corrupta
-        }
+      try {
+        cachedData = JSON.parse(cached) as CachedQrPayload;
+      } catch {
+        // Ignorar error de parsing en caché corrupta
       }
     }
 
@@ -79,57 +75,39 @@ export class VerifyQrUseCase {
       throw new NotFoundException('Código QR no encontrado o inválido.');
     }
 
-    // 2. Validar pertenencia del viaje
+    // 2. Validar pertenencia del viaje (fail-closed)
     const expectedTripId = tokenRecord?.tripId ?? cachedData?.tripId;
-    if (expectedTripId && expectedTripId !== tripId) {
+    if (!expectedTripId || expectedTripId !== tripId) {
       throw new BadRequestException('El código QR no corresponde a este viaje.');
     }
 
-    // 3. Verificar estado REEMPLAZADO en Redis (409 Conflict - /errores/qr-reemplazado)
+    // 3. Validar estado de uso previo (USADO tiene precedencia sobre REEMPLAZADO)
     const wasAlreadyUsed = Boolean(tokenRecord?.isUsed || cachedData?.isUsed);
-    let isReplaced =
-      !wasAlreadyUsed &&
-      (cachedData?.estado === 'REEMPLAZADO' ||
-        cachedData?.status === 'REEMPLAZADO' ||
-        cachedData?.isReplaced === true);
-
-    if (!isReplaced && !wasAlreadyUsed) {
-      const activeTokenRaw = await this.redis.get(`trip:${tripId}:active_token`);
-      if (activeTokenRaw) {
-        let activeToken = activeTokenRaw.trim();
-        if (activeToken.startsWith('{')) {
-          try {
-            activeToken = JSON.parse(activeToken)?.token ?? token;
-          } catch {
-            activeToken = token;
-          }
-        }
-        if (activeToken && activeToken !== token) {
-          isReplaced = true;
-        }
-      }
-    }
-
-    if (isReplaced) {
-      throw new ConflictException({
-        type: '/errores/qr-reemplazado',
-        title: 'El QR fue reemplazado',
-        detail:
-          'El código QR fue reemplazado por uno más reciente para el mismo viaje y ya no es válido.',
-      });
-    }
-
-    // 4. Validar estado de uso previo
     if (wasAlreadyUsed) {
       throw new GoneException(
         'El código QR ya fue utilizado anteriormente (código de un solo uso consumido).',
       );
     }
 
+    // 4. Validar estado REEMPLAZADO (persistencia durable + caché Redis)
+    let isReplaced = Boolean(tokenRecord?.replacedAt) || cachedData?.estado === 'REEMPLAZADO';
+    const activeTokenKey = `trip:${tripId}:active_token`;
+    if (!isReplaced) {
+      const activeTokenRaw = await this.redis.get(activeTokenKey);
+      const activeToken = activeTokenRaw?.trim();
+      if (activeToken && activeToken !== token) {
+        isReplaced = true;
+      }
+    }
+
+    if (isReplaced) {
+      throw new QrReplacedException();
+    }
+
     // 5. Validar expiración (TTL)
     const expiresAt = tokenRecord
       ? new Date(tokenRecord.expiresAt)
-      : new Date(cachedData.expiresAt);
+      : new Date(cachedData!.expiresAt);
 
     if (new Date() > expiresAt) {
       throw new GoneException('El código QR ha expirado (tiempo de validez agotado).');
@@ -140,21 +118,30 @@ export class VerifyQrUseCase {
     const consumed = await this.qrTokenRepo.markAsUsed(token, usedAt);
 
     if (!consumed) {
+      const latest = await this.qrTokenRepo.findByToken(token);
+      if (latest?.replacedAt) {
+        throw new QrReplacedException();
+      }
       throw new GoneException(
         'El código QR ya fue utilizado anteriormente (código de un solo uso consumido).',
       );
     }
 
-    // 7. Eliminar clave activa de Redis para invalidación atómica inmediata
+    // 7. Eliminar claves activas de Redis de forma atómica (compare-and-delete en active_token)
     await this.redis.getDel(`qr:${token}`);
-    await this.redis.del(`trip:${tripId}:active_token`);
+    if (typeof this.redis.compareAndDel === 'function') {
+      await this.redis.compareAndDel(activeTokenKey, token);
+    } else {
+      const currentActive = await this.redis.get(activeTokenKey);
+      if (currentActive?.trim() === token) {
+        await this.redis.del(activeTokenKey);
+      }
+    }
 
-    this.logger.log(
-      `QR verificado y consumido exitosamente para viaje ${sanitizeTripIdForQrToken(tripId)} (token=${maskQrToken(token)})`,
-    );
+    this.logger.log(`QR verificado y consumido exitosamente (token=${maskQrToken(token)})`);
 
     return {
-      qrId: tokenRecord?.id ?? cachedData?.id,
+      qrId: tokenRecord?.id,
       valid: true,
       tripId,
       token,

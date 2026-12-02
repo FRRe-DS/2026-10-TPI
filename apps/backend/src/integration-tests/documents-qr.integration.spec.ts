@@ -47,8 +47,10 @@ describe('Códigos QR de viaje — API + Prisma + PostgreSQL temporal', () => {
       qrId: expect.any(String),
       viajeId,
       estado: 'VIGENTE',
-      token: expect.stringMatching(/^qr_trip-qr-ok-01_/),
+      token: expect.stringMatching(/^qr_[0-9a-f]{48}$/),
     });
+    expect(genRes.body.token).not.toContain(viajeId);
+    expect(genRes.body.token).not.toContain('usr-qr-01');
 
     const persisted = await ctx.prisma.qrVerificationToken.findUniqueOrThrow({
       where: { token: genRes.body.token },
@@ -182,5 +184,58 @@ describe('Códigos QR de viaje — API + Prisma + PostgreSQL temporal', () => {
       .set('Idempotency-Key', 'idem-qr-expired-01')
       .send({ token: 'qr_expirado_test', viajeId: 'trip-qr-exp-01' })
       .expect(422);
+  });
+
+  it('persiste REEMPLAZADO en PostgreSQL incluso con TTL corto en el nuevo QR y limpia active_token tras A -> B -> C', async () => {
+    const viajeId = 'trip-qr-durable-replace-01';
+    const qrA = await ctx
+      .http()
+      .post(`/api/v1/viajes/${viajeId}/qr`)
+      .set('Authorization', serviceJwt)
+      .send({ clienteId: 'usr-rep', validezSegundos: 3600 })
+      .expect(201);
+
+    const qrB = await ctx
+      .http()
+      .post(`/api/v1/viajes/${viajeId}/qr`)
+      .set('Authorization', serviceJwt)
+      .send({ clienteId: 'usr-rep', validezSegundos: 30 })
+      .expect(201);
+
+    const qrC = await ctx
+      .http()
+      .post(`/api/v1/viajes/${viajeId}/qr`)
+      .set('Authorization', serviceJwt)
+      .send({ clienteId: 'usr-rep', validezSegundos: 300 })
+      .expect(201);
+
+    // Consumir el vigente C (200)
+    await ctx
+      .http()
+      .post('/api/v1/qr/validaciones')
+      .set('Authorization', serviceJwt)
+      .set('Idempotency-Key', 'idem-qr-rep-c')
+      .send({ token: qrC.body.token, viajeId })
+      .expect(200);
+
+    // A y B siguen rechazándose con 409 /errores/qr-reemplazado aunque C haya limpiado active_token
+    const resA = await ctx
+      .http()
+      .post('/api/v1/qr/validaciones')
+      .set('Authorization', serviceJwt)
+      .set('Idempotency-Key', 'idem-qr-rep-a')
+      .send({ token: qrA.body.token, viajeId })
+      .expect(409);
+    expect(resA.headers['content-type']).toContain('application/problem+json');
+    expect(resA.body.type).toBe('/errores/qr-reemplazado');
+
+    const resB = await ctx
+      .http()
+      .post('/api/v1/qr/validaciones')
+      .set('Authorization', serviceJwt)
+      .set('Idempotency-Key', 'idem-qr-rep-b')
+      .send({ token: qrB.body.token, viajeId })
+      .expect(409);
+    expect(resB.body.type).toBe('/errores/qr-reemplazado');
   });
 });

@@ -3,9 +3,9 @@ import {
   NotFoundException,
   GoneException,
   BadRequestException,
-  ConflictException,
 } from '@nestjs/common';
 import { DocumentsService } from './documents.service';
+import { QrReplacedException } from '../domain/exceptions/qr-replaced.exception';
 import { GenerateQrUseCase } from './use-cases/generate-qr.use-case';
 import { VerifyQrUseCase } from './use-cases/verify-qr.use-case';
 import { ResendReceiptUseCase } from './use-cases/resend-receipt.use-case';
@@ -49,6 +49,13 @@ describe('DocumentsService - Fachada y Casos de Uso QR (RF-8.3 / RNF-08)', () =>
       del: jest.fn().mockImplementation(async (key: string) => {
         mockRedisStorage.delete(key);
       }),
+      compareAndDel: jest.fn().mockImplementation(async (key: string, expectedValue: string) => {
+        if (mockRedisStorage.get(key) === expectedValue) {
+          mockRedisStorage.delete(key);
+          return true;
+        }
+        return false;
+      }),
     };
 
     mockQrTokenRepo = {
@@ -60,11 +67,35 @@ describe('DocumentsService - Fachada y Casos de Uso QR (RF-8.3 / RNF-08)', () =>
           passengerId: data.passengerId,
           isUsed: data.isUsed ?? false,
           usedAt: null,
+          replacedAt: null,
           expiresAt: data.expiresAt,
           createdAt: new Date(),
         };
         mockTokensDb.set(data.token, record);
         return record;
+      }),
+      saveAndReplacePrevious: jest.fn().mockImplementation(async (data: QrTokenData) => {
+        const now = new Date();
+        const replacedTokens: QrTokenRecord[] = [];
+        for (const item of mockTokensDb.values()) {
+          if (item.tripId === data.tripId && !item.isUsed && !item.replacedAt) {
+            item.replacedAt = now;
+            replacedTokens.push({ ...item });
+          }
+        }
+        const record: QrTokenRecord = {
+          id: 'token-uuid-' + Date.now(),
+          token: data.token,
+          tripId: data.tripId,
+          passengerId: data.passengerId,
+          isUsed: data.isUsed ?? false,
+          usedAt: null,
+          replacedAt: null,
+          expiresAt: data.expiresAt,
+          createdAt: now,
+        };
+        mockTokensDb.set(data.token, record);
+        return { record, replacedTokens };
       }),
       findByToken: jest.fn().mockImplementation(async (token: string): Promise<QrTokenRecord | null> => {
         const item = mockTokensDb.get(token);
@@ -72,7 +103,7 @@ describe('DocumentsService - Fachada y Casos de Uso QR (RF-8.3 / RNF-08)', () =>
       }),
       markAsUsed: jest.fn().mockImplementation(async (token: string, usedAt?: Date): Promise<boolean> => {
         const item = mockTokensDb.get(token);
-        if (!item || item.isUsed) {
+        if (!item || item.isUsed || item.replacedAt) {
           return false;
         }
         item.isUsed = true;
@@ -142,7 +173,9 @@ describe('DocumentsService - Fachada y Casos de Uso QR (RF-8.3 / RNF-08)', () =>
       const result = await service.generateQr(dto);
 
       expect(result).toBeDefined();
-      expect(result.token).toMatch(/^qr_trip-12345_/);
+      expect(result.token).toMatch(/^qr_[0-9a-f]{48}$/);
+      expect(result.token).not.toContain('trip-12345');
+      expect(result.token).not.toContain('pass-999');
       expect(result.tripId).toBe('trip-12345');
       expect(result.qrDataUrl).toMatch(/^data:image\/png;base64,/);
       expect(result.ttlSeconds).toBe(300);
@@ -154,7 +187,7 @@ describe('DocumentsService - Fachada y Casos de Uso QR (RF-8.3 / RNF-08)', () =>
         300,
       );
 
-      expect(mockQrTokenRepo.save).toHaveBeenCalledWith(
+      expect(mockQrTokenRepo.saveAndReplacePrevious).toHaveBeenCalledWith(
         expect.objectContaining({
           token: result.token,
           tripId: 'trip-12345',
@@ -308,37 +341,34 @@ describe('DocumentsService - Fachada y Casos de Uso QR (RF-8.3 / RNF-08)', () =>
       }
     });
 
-    it('debe marcar el QR anterior como REEMPLAZADO en Redis al generar uno nuevo y lanzar ConflictException (409 /errores/qr-reemplazado) al intentar validar el viejo', async () => {
-      const firstQr = await service.generateQr({
-        tripId: 'trip-replace-redis',
-        passengerId: 'pass-100',
-        ttlSeconds: 300,
+    it('debe invalidar el QR anterior (QrReplacedException) al emitir uno nuevo y mantener el reemplazo incluso si Redis pierde caché', async () => {
+      const qrA = await service.generateQr({
+        tripId: 'trip-replace-flow',
+        passengerId: 'pass-1',
+        ttlSeconds: 3600,
       });
 
-      expect(mockRedisStorage.get('trip:trip-replace-redis:active_token')).toBe(firstQr.token);
-
-      const secondQr = await service.generateQr({
-        tripId: 'trip-replace-redis',
-        passengerId: 'pass-100',
-        ttlSeconds: 300,
+      const qrB = await service.generateQr({
+        tripId: 'trip-replace-flow',
+        passengerId: 'pass-1',
+        ttlSeconds: 30,
       });
-
-      expect(mockRedisStorage.get('trip:trip-replace-redis:active_token')).toBe(secondQr.token);
-      const firstCached = JSON.parse(mockRedisStorage.get(`qr:${firstQr.token}`)!);
-      expect(firstCached.estado).toBe('REEMPLAZADO');
 
       await expect(
-        service.verifyQr({
-          token: firstQr.token,
-          tripId: 'trip-replace-redis',
-        }),
-      ).rejects.toThrow(ConflictException);
+        service.verifyQr({ token: qrA.token, tripId: 'trip-replace-flow' }),
+      ).rejects.toThrow(QrReplacedException);
 
-      const validSecond = await service.verifyQr({
-        token: secondQr.token,
-        tripId: 'trip-replace-redis',
+      // Simular pérdida total de Redis: qrA sigue rechazándose gracias a PostgreSQL (replacedAt)
+      mockRedisStorage.clear();
+      await expect(
+        service.verifyQr({ token: qrA.token, tripId: 'trip-replace-flow' }),
+      ).rejects.toThrow(QrReplacedException);
+
+      const verifiedB = await service.verifyQr({
+        token: qrB.token,
+        tripId: 'trip-replace-flow',
       });
-      expect(validSecond.valid).toBe(true);
+      expect(verifiedB.valid).toBe(true);
     });
   });
 });

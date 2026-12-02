@@ -62,9 +62,7 @@ export class ResendReceiptUseCase {
 
     // 2. Si no existe, responder 404 sin enviar correo
     if (!receipt) {
-      this.logger.warn(
-        `Intento de reenvío para viaje inexistente: tripId=${dto.tripId}`,
-      );
+      this.logger.warn('Intento de reenvío para comprobante inexistente');
       throw new NotFoundException(
         `No existe comprobante registrado para el viaje "${dto.tripId}". ` +
         `Primero registralo vía POST /documents/receipts.`,
@@ -85,11 +83,10 @@ export class ResendReceiptUseCase {
     });
 
     const attachmentFilename = `comprobante-${receipt.receiptCode}.pdf`;
-
-    const maskedRecipient = maskEmail(dto.email);
+    const maskedEmail = maskEmail(dto.email);
 
     this.logger.log(
-      `Reenviando comprobante ${receipt.receiptCode} para viaje ${dto.tripId} a ${maskedRecipient} con adjunto ${attachmentFilename}`,
+      `Reenviando comprobante ${receipt.receiptCode} a ${maskedEmail} con adjunto ${attachmentFilename}`,
     );
 
     // 4. Enviar PDF como adjunto oficial
@@ -115,10 +112,10 @@ export class ResendReceiptUseCase {
     // 6. No informar éxito si falla el envío de correo
     if (!sendResult.success) {
       this.logger.error(
-        `Fallo al enviar correo a ${maskedRecipient} para comprobante ${receipt.receiptCode}`,
+        `Fallo al enviar correo a ${maskedEmail} para comprobante ${receipt.receiptCode}`,
       );
       throw new BadGatewayException(
-        `No se pudo enviar el correo electrónico con el comprobante adjunto a "${dto.email}". ` +
+        `No se pudo enviar el correo electrónico con el comprobante adjunto a "${maskedEmail}". ` +
         `Verifique el estado del servidor de correo.`,
       );
     }

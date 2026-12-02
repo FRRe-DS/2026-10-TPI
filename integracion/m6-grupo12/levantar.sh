@@ -29,7 +29,10 @@ preparar_m6() {
     echo "→ Clonando M6 del Grupo 12 en $REPO"
     git clone --quiet "$M6_REPO_URL" "$REPO"
   fi
-  git -C "$REPO" fetch --quiet origin
+  # Sin internet (aula) sigue funcionando si el commit ya está descargado.
+  if ! git -C "$REPO" cat-file -e "${M6_REF}^{commit}" 2>/dev/null; then
+    git -C "$REPO" fetch --quiet origin
+  fi
   git -C "$REPO" checkout --quiet --detach "$M6_REF"
   echo "→ M6 en el commit $(git -C "$REPO" rev-parse --short HEAD)"
 

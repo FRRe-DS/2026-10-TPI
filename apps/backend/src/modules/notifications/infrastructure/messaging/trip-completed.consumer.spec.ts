@@ -1,6 +1,9 @@
 import { ConsumeMessage, Channel, ChannelModel } from 'amqplib';
 import * as amqp from 'amqplib';
 import { NotificationsService } from '../../application/notifications.service';
+import { SendNotificationUseCase } from '../../application/use-cases/send-notification.use-case';
+import { NotificationLogRepositoryPort } from '../../domain/ports/notification-log.repository.port';
+import { NotificationSenderPort } from '../../domain/ports/notification-sender.port';
 import { IssueReceiptUseCase } from '../../../documents/application/use-cases/issue-receipt.use-case';
 import { TripCompletedConsumer } from './trip-completed.consumer';
 import { getTraceHeaders, recordRabbit, traceOperation } from '../../../../observability/telemetry';
@@ -22,6 +25,10 @@ describe('TripCompletedConsumer', () => {
     'RABBITMQ_FAILED_QUEUE',
     'RABBITMQ_FAILED_ROUTING_KEY',
     'RABBITMQ_TRIP_COMPLETED_ROUTING_KEY',
+    'RABBITMQ_RESERVATION_ROUTING_KEYS',
+    'RABBITMQ_M6_EXCHANGE',
+    'RABBITMQ_M6_EXCHANGE_TYPE',
+    'RABBITMQ_M6_ROUTING_KEYS',
   ];
   const tripCompletedEvent = {
     eventId: 'evt-trip-1',
@@ -202,6 +209,7 @@ describe('TripCompletedConsumer', () => {
       {
         channel: 'EMAIL',
         recipient: 'pasajero@example.com',
+        recipientUserId: 'passenger-1',
         subject: 'Viaje finalizado: trip-123',
         content: expect.stringContaining('Comprobante emitido: REC-2026-00001.'),
         referenceId: 'trip-123',
@@ -765,6 +773,7 @@ describe('TripCompletedConsumer', () => {
       {
         channel: 'EMAIL',
         recipient: 'pasajero@example.com',
+        recipientUserId: 'passenger-1',
         subject: 'Reserva confirmada: reservation-123',
         content: expect.stringContaining('Origen'),
         referenceId: 'reservation-123',
@@ -1177,4 +1186,807 @@ describe('TripCompletedConsumer', () => {
     );
     await unifiedConsumer.onModuleDestroy();
   });
+
+  it('supports wildcard reservation.* routing keys without redundant individual bindings', async () => {
+    process.env.RABBITMQ_RESERVATION_ROUTING_KEYS = 'reservation.*';
+    await consumer.onModuleInit();
+
+    expect(bindQueue).toHaveBeenCalledWith(
+      'notifications',
+      'mobility.events',
+      'reservation.*',
+    );
+    expect(bindQueue).not.toHaveBeenCalledWith(
+      'notifications',
+      'mobility.events',
+      'reservation.created',
+    );
+    expect(assertQueue).toHaveBeenCalledWith(
+      'notifications.retry.reservation._',
+      expect.objectContaining({
+        durable: true,
+        arguments: {
+          'x-message-ttl': 30000,
+          'x-dead-letter-exchange': 'mobility.events',
+        },
+      }),
+    );
+  });
+
+  it('processes all 7 reservation event types through unified handleCoordinatedEvent', async () => {
+    await consumer.onModuleInit();
+
+    const reservationTestCases = [
+      {
+        eventType: 'reservation.created',
+        expectedSubject: 'Reserva creada: res-created-1',
+        extraData: { origin: 'A', destination: 'B', scheduledPickupTime: '2026-10-25T10:00:00Z', vehicleType: 'AUTO', estimatedFare: 2500, currency: 'ARS' },
+      },
+      {
+        eventType: 'reservation.modified',
+        expectedSubject: 'Reserva modificada: res-mod-1',
+        extraData: { reason: 'Cambio de horario solicitado por pasajero' },
+      },
+      {
+        eventType: 'reservation.confirmed',
+        expectedSubject: 'Reserva confirmada: res-conf-1',
+        extraData: { origin: 'C', destination: 'D', scheduledPickupTime: '2026-10-25T12:00:00Z' },
+      },
+      {
+        eventType: 'reservation.reminder',
+        expectedSubject: 'Recordatorio de reserva: res-rem-1',
+        extraData: { scheduledPickupTime: '2026-10-25T14:00:00Z', minutesUntilPickup: 15 },
+      },
+      {
+        eventType: 'reservation.activated',
+        expectedSubject: 'Reserva activada: res-act-1',
+        extraData: { reason: 'Viaje enviado a despacho para asignación' },
+      },
+      {
+        eventType: 'reservation.cancelled',
+        expectedSubject: 'Reserva cancelada: res-canc-1',
+        extraData: { reason: 'Cancelada por el usuario', cancelledBy: 'PASSENGER' },
+      },
+      {
+        eventType: 'reservation.expired',
+        expectedSubject: 'Reserva vencida: res-exp-1',
+        extraData: { reason: 'Sin conductor disponible en la zona' },
+      },
+    ];
+
+    for (const tc of reservationTestCases) {
+      send.mockClear();
+      ack.mockClear();
+      const eventId = `evt-${tc.eventType}`;
+      const reservationId = tc.expectedSubject.split(': ')[1];
+      const message = makeMessage({
+        eventId,
+        eventType: tc.eventType,
+        timestamp: '2026-10-22T14:00:00Z',
+        version: '1.0',
+        data: {
+          reservationId,
+          passengerId: 'usr-p1',
+          passengerEmail: 'pasajero@example.com',
+          ...tc.extraData,
+        },
+      });
+
+      messageHandler(message);
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          channel: 'EMAIL',
+          recipient: 'pasajero@example.com',
+          subject: tc.expectedSubject,
+          referenceId: reservationId,
+          referenceType: 'RESERVATION',
+        }),
+        eventId,
+        false,
+        true,
+      );
+      expect(ack).toHaveBeenCalledWith(message);
+    }
+  });
+
+  it('processes direct EventoEntrada for reservations received via RabbitMQ', async () => {
+    await consumer.onModuleInit();
+    const directEvent = {
+      eventoId: 'evt-direct-res-1',
+      tipo: 'RESERVA_ACTIVADA',
+      origen: 'M9',
+      ocurridoEn: '2026-10-22T14:00:00Z',
+      reservaId: 'res-direct-999',
+      destinatarios: [
+        {
+          usuarioId: 'usr-direct-9',
+          rol: 'CLIENTE',
+          email: 'direct@example.com',
+          canalesPreferidos: ['EMAIL'],
+        },
+      ],
+      detalle: {
+        origen: 'Av. Corrientes 1234',
+        destino: 'Aeropuerto Jorge Newbery',
+        motivo: 'Reserva despachada para búsqueda de conductor',
+      },
+    };
+
+    const message = makeMessage(directEvent);
+    messageHandler(message);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        channel: 'EMAIL',
+        recipient: 'direct@example.com',
+        subject: 'Reserva activada: res-direct-999',
+        referenceId: 'res-direct-999',
+        referenceType: 'RESERVATION',
+        content: expect.stringContaining('Av. Corrientes 1234'),
+      }),
+      'evt-direct-res-1',
+      false,
+      true,
+    );
+    expect(ack).toHaveBeenCalledWith(message);
+  });
+
+  it('deduplicates events when the same eventId is delivered a second time and acks cleanly', async () => {
+    await consumer.onModuleInit();
+    const event = {
+      eventId: 'evt-res-dedup-1',
+      eventType: 'reservation.created',
+      timestamp: '2026-10-22T14:00:00Z',
+      version: '1.0',
+      data: {
+        reservationId: 'res-dedup-1',
+        passengerEmail: 'dedup@example.com',
+      },
+    };
+
+    // First delivery
+    send.mockResolvedValueOnce({
+      success: true,
+      id: 'notif-1',
+      status: 'SENT',
+    });
+    const msg1 = makeMessage(event);
+    messageHandler(msg1);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(ack).toHaveBeenCalledWith(msg1);
+
+    // Second delivery: notificationsService returns duplicate: true
+    send.mockResolvedValueOnce({
+      success: true,
+      id: 'notif-1',
+      status: 'SENT',
+      duplicate: true,
+    });
+    const msg2 = makeMessage(event);
+    messageHandler(msg2);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(ack).toHaveBeenCalledWith(msg2);
+  });
+
+  it('routes transient failures of wildcard reservation events to the wildcard retry queue', async () => {
+    process.env.RABBITMQ_RESERVATION_ROUTING_KEYS = 'reservation.*';
+    send.mockResolvedValue({
+      success: false,
+      id: 'notif-fail',
+      status: 'FAILED',
+      retryable: true,
+    });
+    await consumer.onModuleInit();
+
+    const message = {
+      ...makeMessage({
+        eventId: 'evt-wildcard-fail-1',
+        eventType: 'reservation.confirmed',
+        timestamp: '2026-10-22T14:00:00Z',
+        version: '1.0',
+        data: {
+          reservationId: 'res-fail-1',
+          passengerEmail: 'retry@example.com',
+        },
+      }),
+      fields: { routingKey: 'reservation.confirmed' },
+      properties: { headers: {} },
+    } as unknown as ConsumeMessage;
+
+    messageHandler(message);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(sendToQueue).toHaveBeenCalledWith(
+      'notifications.retry.reservation._',
+      message.content,
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          'x-notification-retry-count': 1,
+        }),
+      }),
+    );
+    expect(ack).toHaveBeenCalledWith(message);
+  });
+
+  it('rejects malformed reservation messages directly to the DLQ without endless retries', async () => {
+    await consumer.onModuleInit();
+
+    const malformedCases = [
+      // Missing reservationId
+      {
+        eventId: 'evt-bad-1',
+        eventType: 'reservation.created',
+        timestamp: '2026-10-22T14:00:00Z',
+        version: '1.0',
+        data: { passengerEmail: 'ok@example.com' },
+      },
+      // Invalid email
+      {
+        eventId: 'evt-bad-2',
+        eventType: 'reservation.created',
+        timestamp: '2026-10-22T14:00:00Z',
+        version: '1.0',
+        data: { reservationId: 'res-1', passengerEmail: 'not-an-email' },
+      },
+      // Missing version / timestamp
+      {
+        eventId: 'evt-bad-3',
+        eventType: 'reservation.confirmed',
+        data: { reservationId: 'res-1', passengerEmail: 'ok@example.com' },
+      },
+    ];
+
+    for (const badPayload of malformedCases) {
+      publish.mockClear();
+      ack.mockClear();
+      const msg = makeMessage(badPayload);
+      messageHandler(msg);
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(publish).toHaveBeenCalledWith(
+        'notifications.dlx',
+        'notifications.failed',
+        msg.content,
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            'x-failure-reason': expect.stringContaining('contrato'),
+          }),
+        }),
+      );
+      expect(ack).toHaveBeenCalledWith(msg);
+      expect(send).not.toHaveBeenCalled();
+    }
+  });
+
+  it('persists FAILED without synthetic email or retries when EventoEntrada from M6 has no email or phone', async () => {
+    const sender: jest.Mocked<NotificationSenderPort> = {
+      send: jest.fn(),
+    } as jest.Mocked<NotificationSenderPort>;
+    const persistedLogs = new Map<string, any>();
+    let seq = 0;
+    const logRepo: jest.Mocked<NotificationLogRepositoryPort> = {
+      create: jest.fn().mockImplementation(async (data) => {
+        seq++;
+        const record = {
+          id: `notif-m6-failed-${seq}`,
+          ...data,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        };
+        if (data.eventId && data.recipientUserId) {
+          persistedLogs.set(`${data.eventId}::${data.recipientUserId}`, record);
+        }
+        return { id: record.id };
+      }),
+      update: jest.fn().mockResolvedValue({ id: 'notif-m6-failed-1' }),
+      findByEventId: jest.fn().mockResolvedValue(null),
+      findByEventAndRecipient: jest
+        .fn()
+        .mockImplementation(
+          async (eventId, recipientUserId) =>
+            persistedLogs.get(`${eventId}::${recipientUserId}`) ?? null,
+        ),
+      findMany: jest.fn(),
+    } as jest.Mocked<NotificationLogRepositoryPort>;
+
+    const realUseCase = new SendNotificationUseCase(sender, logRepo);
+    const realService = new NotificationsService(realUseCase, logRepo);
+    const realConsumer = new TripCompletedConsumer(realService);
+
+    await realConsumer.onModuleInit();
+
+    const m6EventWithoutContact = {
+      eventoId: 'evt-m6-no-contact-1',
+      tipo: 'VIAJE_INICIADO',
+      origen: 'M6',
+      ocurridoEn: '2026-11-30T12:00:00Z',
+      viajeId: 'trip-m6-001',
+      destinatarios: [
+        { usuarioId: 'usr-cliente-m6', rol: 'CLIENTE' },
+        { usuarioId: 'usr-conductor-m6', rol: 'CONDUCTOR' },
+      ],
+    };
+
+    const msg = makeMessage(m6EventWithoutContact);
+    messageHandler(msg);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(sender.send).not.toHaveBeenCalled();
+    expect(logRepo.create).toHaveBeenCalledTimes(2);
+    expect(logRepo.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventId: 'evt-m6-no-contact-1',
+        recipientUserId: 'usr-cliente-m6',
+        channel: 'EMAIL',
+        recipient: 'usr-cliente-m6',
+        status: 'FAILED',
+        retryCount: 0,
+        lastError: expect.stringContaining('No existe un medio de entrega disponible'),
+      }),
+    );
+    expect(logRepo.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventId: 'evt-m6-no-contact-1',
+        recipientUserId: 'usr-conductor-m6',
+        channel: 'EMAIL',
+        recipient: 'usr-conductor-m6',
+        status: 'FAILED',
+        retryCount: 0,
+        lastError: expect.stringContaining('No existe un medio de entrega disponible'),
+      }),
+    );
+    for (const [created] of logRepo.create.mock.calls) {
+      expect(created.recipient).not.toContain('@notificaciones.m8.local');
+    }
+    expect(sendToQueue).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+    expect(ack).toHaveBeenCalledWith(msg);
+
+    // Segunda entrega duplicada: se deduplica sin reintentos ni nuevas escrituras
+    const duplicateMsg = makeMessage(m6EventWithoutContact);
+    messageHandler(duplicateMsg);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(sender.send).not.toHaveBeenCalled();
+    expect(logRepo.create).toHaveBeenCalledTimes(2);
+    expect(logRepo.update).not.toHaveBeenCalled();
+    expect(sendToQueue).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+    expect(ack).toHaveBeenCalledWith(duplicateMsg);
+
+    await realConsumer.onModuleDestroy();
+  });
+
+  it('persists FAILED without simulating PUSH delivery or retrying when canalesPreferidos is PUSH', async () => {
+    const sender: jest.Mocked<NotificationSenderPort> = {
+      send: jest.fn(),
+    } as jest.Mocked<NotificationSenderPort>;
+    const logRepo: jest.Mocked<NotificationLogRepositoryPort> = {
+      create: jest.fn().mockResolvedValue({ id: 'notif-push-failed-1' }),
+      update: jest.fn(),
+      findByEventId: jest.fn().mockResolvedValue(null),
+      findMany: jest.fn(),
+    } as jest.Mocked<NotificationLogRepositoryPort>;
+
+    const realUseCase = new SendNotificationUseCase(sender, logRepo);
+    const realService = new NotificationsService(realUseCase, logRepo);
+    const realConsumer = new TripCompletedConsumer(realService);
+
+    await realConsumer.onModuleInit();
+
+    const msg = makeMessage({
+      eventoId: 'evt-m6-push-1',
+      tipo: 'VIAJE_ARRIBO_CONDUCTOR',
+      origen: 'M6',
+      ocurridoEn: '2026-11-30T12:05:00Z',
+      viajeId: 'trip-m6-push-1',
+      destinatarios: [
+        {
+          usuarioId: 'usr-push-m6',
+          rol: 'CLIENTE',
+          canalesPreferidos: ['PUSH'],
+        },
+      ],
+    });
+
+    messageHandler(msg);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(sender.send).not.toHaveBeenCalled();
+    expect(logRepo.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventId: 'evt-m6-push-1',
+        channel: 'PUSH',
+        recipient: 'usr-push-m6',
+        status: 'FAILED',
+        retryCount: 0,
+        lastError: 'No hay un proveedor configurado para el canal PUSH.',
+      }),
+    );
+    expect(sendToQueue).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+    expect(ack).toHaveBeenCalledWith(msg);
+
+    await realConsumer.onModuleDestroy();
+  });
+
+  it('falls back to real EMAIL when canalesPreferidos is [PUSH, EMAIL] and recipient has a valid email', async () => {
+    const sender: jest.Mocked<NotificationSenderPort> = {
+      send: jest.fn().mockResolvedValue(undefined),
+    } as jest.Mocked<NotificationSenderPort>;
+    const logRepo: jest.Mocked<NotificationLogRepositoryPort> = {
+      create: jest.fn().mockResolvedValue({ id: 'notif-fallback-1' }),
+      update: jest.fn(),
+      findByEventId: jest.fn().mockResolvedValue(null),
+      findMany: jest.fn(),
+    } as jest.Mocked<NotificationLogRepositoryPort>;
+
+    const realUseCase = new SendNotificationUseCase(sender, logRepo);
+    const realService = new NotificationsService(realUseCase, logRepo);
+    const realConsumer = new TripCompletedConsumer(realService);
+
+    await realConsumer.onModuleInit();
+
+    const msg = makeMessage({
+      eventoId: 'evt-m6-push-email-1',
+      tipo: 'VIAJE_INICIADO',
+      origen: 'M6',
+      ocurridoEn: '2026-11-30T12:10:00Z',
+      viajeId: 'trip-m6-fallback-1',
+      destinatarios: [
+        {
+          usuarioId: 'usr-fallback-m6',
+          rol: 'CLIENTE',
+          email: 'real.pasajero@example.com',
+          canalesPreferidos: ['PUSH', 'EMAIL'],
+        },
+      ],
+    });
+
+    messageHandler(msg);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(sender.send).toHaveBeenCalledTimes(1);
+    expect(sender.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        channel: 'EMAIL',
+        recipient: 'real.pasajero@example.com',
+      }),
+    );
+    expect(logRepo.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventId: 'evt-m6-push-email-1',
+        channel: 'EMAIL',
+        recipient: 'real.pasajero@example.com',
+        status: 'SENT',
+        retryCount: 0,
+        lastError: null,
+      }),
+    );
+    expect(ack).toHaveBeenCalledWith(msg);
+
+    await realConsumer.onModuleDestroy();
+  });
+
+  describe('Compatibilidad RabbitMQ M6 G12 (m6.events + EventEnvelope nativo)', () => {
+    it('declara el exchange m6.events y vincula sus 5 routing keys sin romper el exchange principal ni M9', async () => {
+      await consumer.onModuleInit();
+
+      expect(assertExchange).toHaveBeenCalledWith('mobility.events', 'topic', {
+        durable: true,
+      });
+      expect(assertExchange).toHaveBeenCalledWith('m6.events', 'topic', {
+        durable: true,
+      });
+      for (const key of [
+        'trip.created',
+        'trip.arrived',
+        'trip.started',
+        'trip.completed',
+        'trip.cancelled',
+      ]) {
+        expect(bindQueue).toHaveBeenCalledWith('notifications', 'm6.events', key);
+      }
+      // M9 sigue vinculado al exchange principal
+      expect(bindQueue).toHaveBeenCalledWith(
+        'notifications',
+        'mobility.events',
+        'reservation.created',
+      );
+    });
+
+    it('permite personalizar o deshabilitar el exchange de M6 mediante variables de entorno', async () => {
+      process.env.RABBITMQ_M6_EXCHANGE = '';
+      await consumer.onModuleInit();
+
+      expect(assertExchange).not.toHaveBeenCalledWith(
+        'm6.events',
+        expect.anything(),
+        expect.anything(),
+      );
+      expect(bindQueue).not.toHaveBeenCalledWith(
+        'notifications',
+        'm6.events',
+        expect.anything(),
+      );
+    });
+
+    it('procesa DriverArrived, TripStarted, TripCompleted (sin importe ni comprobante) y TripCancelled con CLIENTE y CONDUCTOR', async () => {
+      const sender: jest.Mocked<NotificationSenderPort> = {
+        send: jest.fn(),
+      } as jest.Mocked<NotificationSenderPort>;
+      const persistedLogs = new Map<string, any>();
+      const processedEvents = new Map<string, any>();
+      let seq = 0;
+      const logRepo: jest.Mocked<NotificationLogRepositoryPort> = {
+        create: jest.fn().mockImplementation(async (data) => {
+          seq++;
+          const record = {
+            id: `notif-m6-native-${seq}`,
+            ...data,
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          };
+          if (data.eventId && data.recipientUserId) {
+            persistedLogs.set(`${data.eventId}::${data.recipientUserId}`, record);
+          }
+          return { id: record.id };
+        }),
+        update: jest.fn(),
+        findByEventId: jest.fn().mockResolvedValue(null),
+        findByEventAndRecipient: jest
+          .fn()
+          .mockImplementation(
+            async (eventId, recipientUserId) =>
+              persistedLogs.get(`${eventId}::${recipientUserId}`) ?? null,
+          ),
+        findAllByEventId: jest.fn().mockImplementation(async (eventId) =>
+          Array.from(persistedLogs.values()).filter((l) => l.eventId === eventId),
+        ),
+        findProcessedEvent: jest
+          .fn()
+          .mockImplementation(async (eventId) => processedEvents.get(eventId) ?? null),
+        createProcessedEvent: jest.fn().mockImplementation(async (ev) => {
+          const rec = { ...ev, receivedAt: ev.receivedAt ?? new Date() };
+          processedEvents.set(ev.eventId, rec);
+          return rec;
+        }),
+        findMany: jest.fn(),
+      } as jest.Mocked<NotificationLogRepositoryPort>;
+
+      const receiptExecute = jest.fn();
+      const realUseCase = new SendNotificationUseCase(sender, logRepo);
+      const realService = new NotificationsService(realUseCase, logRepo);
+      const m6Consumer = new TripCompletedConsumer(
+        realService,
+        { execute: receiptExecute } as unknown as IssueReceiptUseCase,
+      );
+      await m6Consumer.onModuleInit();
+
+      const cases = [
+        {
+          routingKey: 'trip.arrived',
+          envelope: {
+            eventId: '10000000-0000-4000-8000-000000000001',
+            eventType: 'DriverArrived',
+            eventVersion: 1,
+            occurredAt: '2026-11-30T15:00:00Z',
+            tripId: 'trip-m6-native-1',
+            payload: { clientId: 'cli-1', driverId: 'drv-1' },
+          },
+          expectedContentPart: 'VIAJE_ARRIBO_CONDUCTOR',
+        },
+        {
+          routingKey: 'trip.started',
+          envelope: {
+            eventId: '10000000-0000-4000-8000-000000000002',
+            eventType: 'TripStarted',
+            eventVersion: 1,
+            occurredAt: '2026-11-30T15:05:00Z',
+            tripId: 'trip-m6-native-1',
+            payload: { clientId: 'cli-1', driverId: 'drv-1' },
+          },
+          expectedContentPart: 'VIAJE_INICIADO',
+        },
+        {
+          routingKey: 'trip.completed',
+          envelope: {
+            eventId: '10000000-0000-4000-8000-000000000003',
+            eventType: 'TripCompleted',
+            eventVersion: 1,
+            occurredAt: '2026-11-30T15:20:00Z',
+            tripId: 'trip-m6-native-1',
+            payload: {
+              clientId: 'cli-1',
+              driverId: 'drv-1',
+              vehicleId: 'veh-1',
+              vehicleType: 'AUTO',
+              closure: { distanceKm: 4.2, durationSeconds: 900 },
+              startedAt: '2026-11-30T15:05:00Z',
+              completedAt: '2026-11-30T15:20:00Z',
+              durationMinutes: 15,
+            },
+          },
+          expectedContentPart: 'Tipo de vehículo: AUTO.',
+        },
+        {
+          routingKey: 'trip.cancelled',
+          envelope: {
+            eventId: '10000000-0000-4000-8000-000000000004',
+            eventType: 'TripCancelled',
+            eventVersion: 1,
+            occurredAt: '2026-11-30T15:25:00Z',
+            tripId: 'trip-m6-native-2',
+            payload: {
+              requestId: 'req-2',
+              clientId: 'cli-2',
+              driverId: 'drv-2',
+              cancelledBy: 'CLIENT',
+              reason: 'CHANGE_OF_PLANS',
+              detail: 'Se reprograma',
+              previousState: 'PENDING_ARRIVAL',
+              requiresRedispatch: false,
+              secondsSinceCreation: 40,
+            },
+          },
+          expectedContentPart: 'Cancelado por CLIENT - CHANGE_OF_PLANS: Se reprograma',
+        },
+      ];
+
+      for (const tc of cases) {
+        const msg = {
+          ...makeMessage(tc.envelope),
+          fields: { exchange: 'm6.events', routingKey: tc.routingKey },
+        } as unknown as ConsumeMessage;
+        messageHandler(msg);
+        await new Promise((resolve) => setImmediate(resolve));
+        await new Promise((resolve) => setImmediate(resolve));
+
+        const eventLogs = Array.from(persistedLogs.values()).filter(
+          (l) => l.eventId === tc.envelope.eventId,
+        );
+        expect(eventLogs).toHaveLength(2);
+        expect(eventLogs.map((l) => l.recipientUserId).sort()).toEqual([
+          tc.envelope.payload.clientId,
+          tc.envelope.payload.driverId,
+        ].sort());
+        for (const l of eventLogs) {
+          expect(l.status).toBe('FAILED');
+          expect(l.recipient).not.toContain('@notificaciones.m8.local');
+          expect(l.content).toContain(tc.expectedContentPart);
+        }
+        expect(ack).toHaveBeenCalledWith(msg);
+      }
+
+      // TripCompleted sin importe NO inventa monto ni emite comprobante
+      expect(receiptExecute).not.toHaveBeenCalled();
+      expect(sender.send).not.toHaveBeenCalled();
+      expect(sendToQueue).not.toHaveBeenCalled();
+      expect(publish).not.toHaveBeenCalled();
+
+      // Reentrega del mismo evento DriverArrived: sin duplicados ni escrituras extra
+      const redelivered = {
+        ...makeMessage(cases[0].envelope),
+        fields: { exchange: 'm6.events', routingKey: 'trip.arrived' },
+      } as unknown as ConsumeMessage;
+      messageHandler(redelivered);
+      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(logRepo.create).toHaveBeenCalledTimes(8); // 4 eventos * 2 destinatarios
+      expect(ack).toHaveBeenCalledWith(redelivered);
+
+      await m6Consumer.onModuleDestroy();
+    });
+
+    it('omite explícitamente TripCreated válido sin emitir notificaciones ni enviarlo a DLQ', async () => {
+      await consumer.onModuleInit();
+
+      const msg = {
+        ...makeMessage({
+          eventId: '10000000-0000-4000-8000-000000000010',
+          eventType: 'TripCreated',
+          eventVersion: 1,
+          occurredAt: '2026-11-30T15:00:00Z',
+          tripId: 'trip-m6-created-1',
+          payload: {
+            requestId: 'req-10',
+            clientId: 'cli-10',
+            driverId: 'drv-10',
+            vehicleId: 'veh-10',
+            vehicleType: 'AUTO',
+            reservationId: null,
+            originLatitude: -27.45,
+            originLongitude: -58.98,
+            destinationLatitude: -27.46,
+            destinationLongitude: -58.99,
+          },
+        }),
+        fields: { exchange: 'm6.events', routingKey: 'trip.created' },
+      } as unknown as ConsumeMessage;
+
+      messageHandler(msg);
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(send).not.toHaveBeenCalled();
+      expect(registerReceipt).not.toHaveBeenCalled();
+      expect(sendToQueue).not.toHaveBeenCalled();
+      expect(publish).not.toHaveBeenCalled();
+      expect(ack).toHaveBeenCalledWith(msg);
+    });
+
+    it('envía a DLQ un sobre nativo de M6 malformado sin reintentos', async () => {
+      await consumer.onModuleInit();
+
+      const invalidMsg = {
+        ...makeMessage({
+          eventId: '10000000-0000-4000-8000-000000000099',
+          eventType: 'TripCancelled',
+          eventVersion: 1,
+          occurredAt: '2026-11-30T15:30:00Z',
+          tripId: 'trip-bad-m6',
+          payload: {
+            clientId: 'cli-99',
+            // falta driverId y reason
+          },
+        }),
+        fields: { exchange: 'm6.events', routingKey: 'trip.cancelled' },
+      } as unknown as ConsumeMessage;
+
+      messageHandler(invalidMsg);
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(send).not.toHaveBeenCalled();
+      expect(sendToQueue).not.toHaveBeenCalled();
+      expect(publish).toHaveBeenCalledWith(
+        'notifications.dlx',
+        'notifications.failed',
+        invalidMsg.content,
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            'x-failure-reason': expect.stringContaining('M6'),
+          }),
+        }),
+      );
+      expect(ack).toHaveBeenCalledWith(invalidMsg);
+    });
+
+    it('enruta reintentos transitorios de mensajes provenientes de m6.events hacia la cola de retry de m6.events', async () => {
+      send.mockRejectedValue(new Error('DB temporalmente caída'));
+      await consumer.onModuleInit();
+
+      const msg = {
+        ...makeMessage({
+          eventId: '10000000-0000-4000-8000-000000000055',
+          eventType: 'DriverArrived',
+          eventVersion: 1,
+          occurredAt: '2026-11-30T15:00:00Z',
+          tripId: 'trip-m6-retry',
+          payload: { clientId: 'cli-55', driverId: 'drv-55' },
+        }),
+        fields: { exchange: 'm6.events', routingKey: 'trip.arrived' },
+        properties: { headers: {} },
+      } as unknown as ConsumeMessage;
+
+      messageHandler(msg);
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(sendToQueue).toHaveBeenCalledWith(
+        'notifications.retry.m6.trip.arrived',
+        msg.content,
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            'x-notification-retry-count': 1,
+          }),
+        }),
+      );
+      expect(ack).toHaveBeenCalledWith(msg);
+    });
+  });
+
 });

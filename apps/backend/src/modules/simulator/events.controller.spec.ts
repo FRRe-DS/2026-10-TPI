@@ -279,4 +279,174 @@ describe('EventsController (POST /api/v1/eventos - RF-8.1, RF-8.2, RF-8.4, RF-8.
     expect(notificationsService.send).toHaveBeenCalledTimes(2);
     expect(notificationsService.send.mock.calls[1][0].attachments).toHaveLength(1);
   });
+
+  it('acepta EventoEntrada sin email ni teléfono sin inventar direcciones sintéticas y no marca el hito terminal como exitoso si fallan las entregas', async () => {
+    notificationsService.send.mockResolvedValue({
+      success: false,
+      id: 'notif-failed-no-contact',
+      status: 'FAILED',
+      retryable: false,
+    });
+
+    const dtoSinContacto = buildValidEvent({
+      eventoId: 'evt-m6-sin-contacto',
+      tipo: 'VIAJE_FINALIZADO',
+      origen: 'M6',
+      viajeId: 'trip-sin-contacto-1',
+      destinatarios: [
+        { usuarioId: 'usr-cliente-m6', rol: 'CLIENTE' },
+        { usuarioId: 'usr-conductor-m6', rol: 'CONDUCTOR' },
+      ],
+    });
+
+    const res = await controller.recibirEvento(dtoSinContacto);
+    expect(res).toEqual({
+      eventoId: 'evt-m6-sin-contacto',
+      recibidoEn: expect.any(String),
+    });
+
+    expect(issueReceiptUseCase.execute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        passengerId: 'usr-cliente-m6',
+        passengerEmail: '',
+      }),
+    );
+    expect(issueReceiptUseCase.execute.mock.calls[0][0].passengerEmail).not.toContain(
+      '@notificaciones.m8.local',
+    );
+
+    expect(notificationsService.send).toHaveBeenCalledTimes(2);
+    for (const [sentDto] of notificationsService.send.mock.calls) {
+      expect(sentDto.recipient).not.toContain('@notificaciones.m8.local');
+      expect(sentDto.attachments).toBeUndefined();
+      expect(sentDto.failureReason).toContain('No existe un medio de entrega disponible');
+    }
+
+    // Como las entregas fallaron, el hito terminal no quedó bloqueado para un nuevo evento corregido con email real
+    notificationsService.send.mockResolvedValue({
+      success: true,
+      id: 'notif-sent-ok',
+      status: 'SENT',
+    });
+    const dtoCorregido = buildValidEvent({
+      eventoId: 'evt-m6-con-contacto',
+      tipo: 'VIAJE_FINALIZADO',
+      origen: 'M6',
+      viajeId: 'trip-sin-contacto-1',
+      destinatarios: [
+        { usuarioId: 'usr-cliente-m6', rol: 'CLIENTE', email: 'real@ejemplo.com' },
+      ],
+    });
+
+    await controller.recibirEvento(dtoCorregido);
+    expect(notificationsService.send).toHaveBeenCalledTimes(3);
+    expect(notificationsService.send.mock.calls[2][0]).toEqual(
+      expect.objectContaining({
+        channel: 'EMAIL',
+        recipient: 'real@ejemplo.com',
+      }),
+    );
+  });
+
+  it('registra la limitación de PUSH sin proveedor cuando canalesPreferidos es únicamente PUSH', async () => {
+    notificationsService.send.mockResolvedValue({
+      success: false,
+      id: 'notif-push-failed',
+      status: 'FAILED',
+      retryable: false,
+    });
+
+    const dtoPush = buildValidEvent({
+      eventoId: 'evt-m6-push-only',
+      tipo: 'VIAJE_INICIADO',
+      origen: 'M6',
+      viajeId: 'trip-push-1',
+      destinatarios: [
+        {
+          usuarioId: 'usr-push-99',
+          rol: 'CLIENTE',
+          canalesPreferidos: ['PUSH'],
+        },
+      ],
+    });
+
+    await controller.recibirEvento(dtoPush);
+
+    expect(notificationsService.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        channel: 'PUSH',
+        recipient: 'usr-push-99',
+        failureReason: 'No hay un proveedor configurado para el canal PUSH.',
+      }),
+      'evt-m6-push-only',
+    );
+  });
+
+  it('usa EMAIL real como respaldo cuando canalesPreferidos es [PUSH, EMAIL] y se informa email válido', async () => {
+    const dtoFallback = buildValidEvent({
+      eventoId: 'evt-m6-push-email-fallback',
+      tipo: 'VIAJE_INICIADO',
+      origen: 'M6',
+      viajeId: 'trip-fallback-1',
+      destinatarios: [
+        {
+          usuarioId: 'usr-fallback-1',
+          rol: 'CLIENTE',
+          email: 'fallback@ejemplo.com',
+          canalesPreferidos: ['PUSH', 'EMAIL'],
+        },
+      ],
+    });
+
+    await controller.recibirEvento(dtoFallback);
+
+    expect(notificationsService.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        channel: 'EMAIL',
+        recipient: 'fallback@ejemplo.com',
+      }),
+      'evt-m6-push-email-fallback',
+    );
+    expect(notificationsService.send.mock.calls[0][0].failureReason).toBeUndefined();
+  });
+
+  it('conserva el eventoId UUID original sin sufijos de índice al despachar múltiples destinatarios y es insensible al orden', async () => {
+    const eventoId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+    const dtoOrdenA = buildValidEvent({
+      eventoId,
+      tipo: 'VIAJE_INICIADO',
+      origen: 'M6',
+      viajeId: 'trip-uuid-multi',
+      destinatarios: [
+        { usuarioId: 'usr-cliente-1', rol: 'CLIENTE', email: 'cliente@ejemplo.com' },
+        { usuarioId: 'usr-conductor-1', rol: 'CONDUCTOR', email: 'conductor@ejemplo.com' },
+      ],
+    });
+    const dtoOrdenB = buildValidEvent({
+      ...dtoOrdenA,
+      destinatarios: [...dtoOrdenA.destinatarios].reverse(),
+    });
+
+    const first = await controller.recibirEvento(dtoOrdenA);
+    const second = await controller.recibirEvento(dtoOrdenB);
+
+    expect(second).toEqual(first);
+    expect(notificationsService.send).toHaveBeenCalledTimes(2);
+    expect(notificationsService.send).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        recipientUserId: 'usr-cliente-1',
+        recipient: 'cliente@ejemplo.com',
+      }),
+      eventoId,
+    );
+    expect(notificationsService.send).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        recipientUserId: 'usr-conductor-1',
+        recipient: 'conductor@ejemplo.com',
+      }),
+      eventoId,
+    );
+  });
 });

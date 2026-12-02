@@ -1,20 +1,16 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Bell,
   QrCode,
   LifeBuoy,
   Send,
   CheckCircle,
-  AlertTriangle,
   PlayCircle,
   ExternalLink,
-  ShieldCheck,
   FileText,
   Download,
   Mail,
   RefreshCw,
-  Clock,
-  ArrowRight,
   Database,
   Layers,
   Car,
@@ -22,35 +18,36 @@ import {
   Calendar,
   Search,
   Filter,
+  Menu,
+  X,
 } from 'lucide-react';
 import { createSimulatorId, simulatorModules, trackSimulation } from './simulator';
 import type { SimulationResult, SimulatorModule, SimulatorPayload } from './simulator';
+import { authenticatedFetch, getBearerToken, openAuthenticatedPdf } from './auth';
+import { TicketsBackoffice } from './modules/tickets/TicketsBackoffice';
+import { QrValidatorPanel } from './modules/qr/QrValidatorPanel';
 
 const API_BASE = (import.meta as any).env?.VITE_API_BASE_URL || 'http://localhost:3000/api/v1';
+const API_DOCS_URL =
+  (import.meta as any).env?.VITE_API_DOCS_URL || API_BASE.replace(/\/api\/v1\/?$/, '/api/docs');
+const MAILPIT_URL = (import.meta as any).env?.VITE_MAILPIT_URL || 'http://localhost:8025';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<'overview' | 'tickets' | 'notifications' | 'documents' | 'qr' | 'simulator'>('overview');
   const [healthStatus, setHealthStatus] = useState<any>(null);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const mobileDrawerRef = useRef<HTMLElement>(null);
 
-  // ─── Tickets (RF-8.7) ─────────────────────────────────────────────────────────
-  const [tickets, setTickets] = useState<any[]>([]);
-  const [ticketFilterStatus, setTicketFilterStatus] = useState<string>('ALL');
-  const [ticketFilterRef, setTicketFilterRef] = useState<string>('');
-  const [loadingTickets, setLoadingTickets] = useState(false);
-  const [newTicket, setNewTicket] = useState({
-    referenceId: '',
-    referenceType: 'TRIP',
-    subject: '',
-    description: '',
-    createdBy: 'pasajero@movilidad.com',
-  });
-  const [ticketActionMsg, setTicketActionMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  // ─── Tickets (RF-8.7 / Overview stats) ───────────────────────────────────────
+  const [ticketTotal, setTicketTotal] = useState<number | null>(null);
 
   // ─── Notificaciones (RF-8.1, RF-8.6) ──────────────────────────────────────────
   const [notifications, setNotifications] = useState<any[]>([]);
   const [notifFilterStatus, setNotifFilterStatus] = useState<string>('ALL');
   const [notifFilterRecipient, setNotifFilterRecipient] = useState<string>('');
   const [loadingNotifs, setLoadingNotifs] = useState(false);
+  const [retryingNotifId, setRetryingNotifId] = useState<string | null>(null);
+  const [retryNotifMsg, setRetryNotifMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [directNotif, setDirectNotif] = useState({
     channel: 'EMAIL',
     recipient: '',
@@ -74,14 +71,6 @@ export default function App() {
   const [resendResult, setResendResult] = useState<any>(null);
   const [resendLoading, setResendLoading] = useState(false);
 
-  // ─── QR (RF-8.3) ─────────────────────────────────────────────────────────────
-  const [qrTripId, setQrTripId] = useState('trip-qr-3021');
-  const [qrPassengerId, setQrPassengerId] = useState('usr-pax-88');
-  const [qrTtlSeconds, setQrTtlSeconds] = useState(300);
-  const [generatedQr, setGeneratedQr] = useState<any>(null);
-  const [verifyToken, setVerifyToken] = useState('');
-  const [verifyResult, setVerifyResult] = useState<any>(null);
-  const [verifyLoading, setVerifyLoading] = useState(false);
 
   // ─── Simulador (M5, M6, M7, M9) ──────────────────────────────────────────────
   const [simulationLog, setSimulationLog] = useState<SimulationResult[]>([]);
@@ -156,99 +145,47 @@ export default function App() {
     checkHealth();
   }, [checkHealth]);
 
-  // ─── Carga de Tickets desde Supabase (RF-8.7) ─────────────────────────────────
-  const fetchTickets = useCallback(async () => {
-    setLoadingTickets(true);
-    setTicketActionMsg(null);
-    try {
-      const params = new URLSearchParams();
-      if (ticketFilterStatus && ticketFilterStatus !== 'ALL') {
-        params.append('status', ticketFilterStatus);
-      }
-      if (ticketFilterRef.trim()) {
-        params.append('referenceId', ticketFilterRef.trim());
-      }
-      const query = params.toString() ? `?${params.toString()}` : '';
-      const res = await fetch(`${API_BASE}/support/tickets${query}`);
-      if (res.ok) {
-        const data = await res.json();
-        setTickets(Array.isArray(data) ? data : []);
-      } else {
-        setTicketActionMsg({ type: 'error', text: 'Error al consultar tickets en el backend.' });
-      }
-    } catch {
-      setTicketActionMsg({ type: 'error', text: 'No se pudo conectar con la API de soporte.' });
-    } finally {
-      setLoadingTickets(false);
+  // Drawer cerrado: fuera del orden de tabulación y del árbol de accesibilidad (inert).
+  useEffect(() => {
+    if (mobileDrawerRef.current) {
+      mobileDrawerRef.current.inert = !mobileMenuOpen;
     }
-  }, [ticketFilterStatus, ticketFilterRef]);
+  }, [mobileMenuOpen]);
 
   useEffect(() => {
-    if (activeTab === 'tickets' || activeTab === 'overview') {
+    if (mobileMenuOpen) {
+      document.body.style.overflow = 'hidden';
+      const handleKeyDown = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') setMobileMenuOpen(false);
+      };
+      window.addEventListener('keydown', handleKeyDown);
+      return () => {
+        document.body.style.overflow = '';
+        window.removeEventListener('keydown', handleKeyDown);
+      };
+    } else {
+      document.body.style.overflow = '';
+    }
+  }, [mobileMenuOpen]);
+
+  // ─── Total de Tickets para Métricas del Overview (GET /api/v1/tickets) ─────────
+  const fetchTickets = useCallback(async () => {
+    try {
+      const res = await authenticatedFetch(API_BASE, `${API_BASE}/tickets?page=0&size=1`, {}, 'OPERADOR');
+      if (res.ok) {
+        const data = await res.json();
+        setTicketTotal(typeof data.totalElementos === 'number' ? data.totalElementos : null);
+      }
+    } catch {
+      // Ignorar fallo silencioso en overview
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === 'overview') {
       fetchTickets();
     }
   }, [activeTab, fetchTickets]);
-
-  const handleCreateTicket = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setTicketActionMsg(null);
-    try {
-      const res = await fetch(`${API_BASE}/support/tickets`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newTicket),
-      });
-      if (res.ok) {
-        const created = await res.json();
-        setTickets((prev) => [created, ...prev]);
-        setNewTicket({
-          referenceId: '',
-          referenceType: 'TRIP',
-          subject: '',
-          description: '',
-          createdBy: 'pasajero@movilidad.com',
-        });
-        setTicketActionMsg({ type: 'success', text: `Ticket ${created.ticketNumber} registrado en Supabase.` });
-      } else {
-        const err = await res.json();
-        setTicketActionMsg({ type: 'error', text: err.message || 'Error creando ticket.' });
-      }
-    } catch {
-      setTicketActionMsg({ type: 'error', text: 'Fallo de red al contactar el servidor.' });
-    }
-  };
-
-  const handleAdvanceTicketStatus = async (ticketId: string, currentStatus: string) => {
-    setTicketActionMsg(null);
-    const nextStatusMap: Record<string, string> = {
-      OPEN: 'IN_PROGRESS',
-      IN_PROGRESS: 'RESOLVED',
-      RESOLVED: 'CLOSED',
-    };
-    const nextStatus = nextStatusMap[currentStatus];
-    if (!nextStatus) return;
-
-    try {
-      const res = await fetch(`${API_BASE}/support/tickets/${ticketId}/status`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          status: nextStatus,
-          resolutionNote: `Transición automática a ${nextStatus} desde el panel de soporte.`,
-        }),
-      });
-      if (res.ok) {
-        const updated = await res.json();
-        setTickets((prev) => prev.map((t) => (t.id === ticketId || t.ticketNumber === ticketId ? updated : t)));
-        setTicketActionMsg({ type: 'success', text: `Ticket actualizado a estado ${nextStatus}.` });
-      } else {
-        const err = await res.json();
-        setTicketActionMsg({ type: 'error', text: err.message || 'Error actualizando estado del ticket.' });
-      }
-    } catch {
-      setTicketActionMsg({ type: 'error', text: 'No se pudo conectar con el servidor.' });
-    }
-  };
 
   // ─── Carga de Notificaciones desde Supabase (RF-8.6) ──────────────────────────
   const fetchNotifications = useCallback(async () => {
@@ -263,7 +200,7 @@ export default function App() {
         params.append('recipient', notifFilterRecipient.trim());
       }
       const query = params.toString() ? `?${params.toString()}` : '';
-      const res = await fetch(`${API_BASE}/notifications/logs${query}`);
+      const res = await authenticatedFetch(API_BASE, `${API_BASE}/notifications/logs${query}`, {}, 'OPERADOR');
       if (res.ok) {
         const data = await res.json();
         setNotifications(Array.isArray(data) ? data : []);
@@ -274,6 +211,40 @@ export default function App() {
       setLoadingNotifs(false);
     }
   }, [notifFilterStatus, notifFilterRecipient]);
+
+  // ─── Reintento controlado de una notificación FALLIDA (RF-8.6) ───────────────
+  const handleRetryNotification = async (notificacionId: string) => {
+    setRetryingNotifId(notificacionId);
+    setRetryNotifMsg(null);
+    try {
+      const res = await authenticatedFetch(
+        API_BASE,
+        `${API_BASE}/notificaciones/${encodeURIComponent(notificacionId)}/reintentos`,
+        { method: 'POST', headers: { 'Idempotency-Key': createSimulatorId() } },
+        'OPERADOR',
+      );
+      const data = await res.json().catch(() => null);
+      if (res.ok) {
+        setRetryNotifMsg({
+          type: data?.estado === 'ENVIADA' ? 'success' : 'error',
+          text:
+            data?.estado === 'ENVIADA'
+              ? 'Reintento enviado con éxito.'
+              : `Reintento registrado: la notificación sigue en ${data?.estado ?? 'FALLIDA'}${data?.ultimoError ? ` (${data.ultimoError})` : ''}.`,
+        });
+      } else {
+        setRetryNotifMsg({
+          type: 'error',
+          text: data?.detail || data?.message || `El backend rechazó el reintento (HTTP ${res.status}).`,
+        });
+      }
+      fetchNotifications();
+    } catch {
+      setRetryNotifMsg({ type: 'error', text: 'No se pudo conectar con el backend para reintentar.' });
+    } finally {
+      setRetryingNotifId(null);
+    }
+  };
 
   useEffect(() => {
     if (activeTab === 'notifications' || activeTab === 'overview') {
@@ -295,7 +266,7 @@ export default function App() {
         payload.referenceId = directNotif.referenceId.trim();
         payload.referenceType = directNotif.referenceType;
       }
-      const res = await fetch(`${API_BASE}/notifications/send`, {
+      const res = await authenticatedFetch(API_BASE, `${API_BASE}/notifications/send`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -325,7 +296,7 @@ export default function App() {
     e.preventDefault();
     setReceiptRegisterResult(null);
     try {
-      const res = await fetch(`${API_BASE}/documents/receipts`, {
+      const res = await authenticatedFetch(API_BASE, `${API_BASE}/documents/receipts`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -352,7 +323,7 @@ export default function App() {
 
   const handleDownloadPdf = (tripIdToDownload: string) => {
     const url = `${API_BASE}/documents/receipts/${encodeURIComponent(tripIdToDownload.trim())}/download`;
-    window.open(url, '_blank');
+    void openAuthenticatedPdf(API_BASE, url, `comprobante-${tripIdToDownload.trim()}.pdf`);
   };
 
   const handleResendReceipt = async (e: React.FormEvent) => {
@@ -360,7 +331,7 @@ export default function App() {
     setResendResult(null);
     setResendLoading(true);
     try {
-      const res = await fetch(`${API_BASE}/documents/receipts/resend`, {
+      const res = await authenticatedFetch(API_BASE, `${API_BASE}/documents/receipts/resend`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -385,53 +356,6 @@ export default function App() {
     }
   };
 
-  // ─── QR Code (RF-8.3, RNF-08) ────────────────────────────────────────────────
-  const handleGenerateQr = async () => {
-    setVerifyResult(null);
-    try {
-      const res = await fetch(`${API_BASE}/documents/qr/generate`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          tripId: qrTripId.trim(),
-          passengerId: qrPassengerId.trim(),
-          ttlSeconds: Number(qrTtlSeconds) || 300,
-        }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setGeneratedQr(data);
-        setVerifyToken(data.token);
-      }
-    } catch {
-      setVerifyResult({ valid: false, message: 'Error al solicitar generación de QR al backend.' });
-    }
-  };
-
-  const handleVerifyQr = async () => {
-    if (!verifyToken.trim()) {
-      setVerifyResult({ valid: false, message: 'Por favor, ingresá un token de QR para verificar.' });
-      return;
-    }
-    setVerifyLoading(true);
-    try {
-      const res = await fetch(`${API_BASE}/documents/qr/verify`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: verifyToken.trim(), tripId: qrTripId.trim() }),
-      });
-      const data = await res.json();
-      if (res.ok && (data.valid || res.status === 200)) {
-        setVerifyResult({ valid: true, message: data.message || 'Código QR verificado y consumido exitosamente. Inicio de viaje habilitado.' });
-      } else {
-        setVerifyResult({ valid: false, message: data.message || `Código no válido (${res.status}).` });
-      }
-    } catch {
-      setVerifyResult({ valid: false, message: 'No se pudo conectar con el servidor backend.' });
-    } finally {
-      setVerifyLoading(false);
-    }
-  };
 
   // ─── Simulador de Eventos Oficiales (POST /api/v1/eventos) ───────────────────
   const handleDispatchOfficialEvent = async (submission: React.FormEvent<HTMLFormElement>, mod: SimulatorModule) => {
@@ -574,12 +498,12 @@ export default function App() {
     setSimulationLog(previous => [event, ...previous]);
     setSubmittingEvent(true);
     try {
-      const response = await fetch(`${API_BASE}/eventos`, {
+      const response = await authenticatedFetch(API_BASE, `${API_BASE}/eventos`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(eventPayload),
         signal: AbortSignal.timeout(60_000),
-      });
+      }, 'SERVICIO');
       const data = await response.json().catch(() => null);
       if (response.status !== 202) {
         update({
@@ -593,7 +517,7 @@ export default function App() {
         setDownloadTripId(event.receiptTripId);
         setResendTripId(event.receiptTripId);
       }
-      void trackSimulation(API_BASE, event, update);
+      void trackSimulation(API_BASE, event, update, () => getBearerToken(API_BASE, 'OPERADOR'));
     } catch {
       update({ error: 'No se recibió respuesta del backend.' });
     } finally {
@@ -603,68 +527,100 @@ export default function App() {
 
   return (
     <div className="app-container">
-      <aside className="sidebar">
-        <div className="brand-header">
-          <div className="brand-logo">M8</div>
-          <div className="brand-text">
-            <h1>Módulo 8</h1>
-            <p>Grupo 10 · Software 2026</p>
+      {/* ─── NAVEGACIÓN MÓVIL: BACKDROP Y DRAWER (< 768px) ──────────────── */}
+      {mobileMenuOpen && (
+        <div
+          role="presentation"
+          aria-hidden="true"
+          className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-40 md:hidden transition-opacity duration-300"
+          onClick={() => setMobileMenuOpen(false)}
+        />
+      )}
+
+      <aside
+        id="mobile-drawer"
+        ref={mobileDrawerRef}
+        role="dialog"
+        aria-modal={mobileMenuOpen}
+        aria-hidden={!mobileMenuOpen}
+        aria-label="Menú de navegación móvil"
+        className={`fixed inset-y-0 left-0 w-72 sm:w-80 bg-slate-900 border-r border-white/10 z-50 p-5 flex flex-col justify-between shadow-2xl md:hidden overflow-y-auto transition-transform duration-300 ease-in-out ${
+          mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
+        }`}
+      >
+        <div className="flex flex-col gap-6">
+          <div className="flex items-center justify-between pb-4 border-b border-white/10">
+            <div className="flex items-center gap-3">
+              <div className="brand-logo" style={{ width: '38px', height: '38px', fontSize: '16px' }}>M8</div>
+              <div>
+                <h1 className="text-base font-bold text-white leading-tight">MÓDULO 8</h1>
+                <p className="text-[11px] text-slate-400 uppercase tracking-wider">Centro de Control</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              aria-label="Cerrar menú móvil"
+              onClick={() => setMobileMenuOpen(false)}
+              className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+            >
+              <X size={20} />
+            </button>
           </div>
+
+          <nav className="flex flex-col gap-1.5" aria-label="Menú móvil">
+            <button
+              id="mobile-nav-overview"
+              className={`nav-item ${activeTab === 'overview' ? 'active' : ''}`}
+              onClick={() => { setActiveTab('overview'); setMobileMenuOpen(false); }}
+            >
+              <Layers size={18} />
+              <span>Resumen General</span>
+            </button>
+            <button
+              id="mobile-nav-tickets"
+              className={`nav-item ${activeTab === 'tickets' ? 'active' : ''}`}
+              onClick={() => { setActiveTab('tickets'); setMobileMenuOpen(false); }}
+            >
+              <LifeBuoy size={18} />
+              <span>Soporte & Tickets (RF-8.7)</span>
+            </button>
+            <button
+              id="mobile-nav-notifications"
+              className={`nav-item ${activeTab === 'notifications' ? 'active' : ''}`}
+              onClick={() => { setActiveTab('notifications'); setMobileMenuOpen(false); }}
+            >
+              <Bell size={18} />
+              <span>Notificaciones (RF-8.1, 8.6)</span>
+            </button>
+            <button
+              id="mobile-nav-documents"
+              className={`nav-item ${activeTab === 'documents' ? 'active' : ''}`}
+              onClick={() => { setActiveTab('documents'); setMobileMenuOpen(false); }}
+            >
+              <FileText size={18} />
+              <span>Comprobantes PDF (RF-8.4, 8.5)</span>
+            </button>
+            <button
+              id="mobile-nav-qr"
+              className={`nav-item ${activeTab === 'qr' ? 'active' : ''}`}
+              onClick={() => { setActiveTab('qr'); setMobileMenuOpen(false); }}
+            >
+              <QrCode size={18} />
+              <span>Verificación QR (RF-8.3)</span>
+            </button>
+            <button
+              id="mobile-nav-simulator"
+              className={`nav-item ${activeTab === 'simulator' ? 'active' : ''}`}
+              onClick={() => { setActiveTab('simulator'); setMobileMenuOpen(false); }}
+            >
+              <PlayCircle size={18} />
+              <span>Simulador de Eventos</span>
+            </button>
+          </nav>
         </div>
 
-        <nav className="nav-menu">
-          <button
-            id="nav-overview"
-            className={`nav-item ${activeTab === 'overview' ? 'active' : ''}`}
-            onClick={() => setActiveTab('overview')}
-          >
-            <ShieldCheck size={18} />
-            Resumen General
-          </button>
-          <button
-            id="nav-tickets"
-            className={`nav-item ${activeTab === 'tickets' ? 'active' : ''}`}
-            onClick={() => setActiveTab('tickets')}
-          >
-            <LifeBuoy size={18} />
-            Soporte & Tickets (RF-8.7)
-          </button>
-          <button
-            id="nav-notifications"
-            className={`nav-item ${activeTab === 'notifications' ? 'active' : ''}`}
-            onClick={() => setActiveTab('notifications')}
-          >
-            <Bell size={18} />
-            Notificaciones (RF-8.1, 8.6)
-          </button>
-          <button
-            id="nav-documents"
-            className={`nav-item ${activeTab === 'documents' ? 'active' : ''}`}
-            onClick={() => setActiveTab('documents')}
-          >
-            <FileText size={18} />
-            Comprobantes PDF (RF-8.4, 8.5)
-          </button>
-          <button
-            id="nav-qr"
-            className={`nav-item ${activeTab === 'qr' ? 'active' : ''}`}
-            onClick={() => setActiveTab('qr')}
-          >
-            <QrCode size={18} />
-            Verificación QR (RF-8.3)
-          </button>
-          <button
-            id="nav-simulator"
-            className={`nav-item ${activeTab === 'simulator' ? 'active' : ''}`}
-            onClick={() => setActiveTab('simulator')}
-          >
-            <PlayCircle size={18} />
-            Simulador de Eventos
-          </button>
-        </nav>
-
-        <div className="sidebar-footer">
-          <div className="status-pill">
+        <div className="pt-4 border-t border-white/10 flex flex-col gap-2.5">
+          <div className="status-pill w-full justify-center">
             <span
               className="status-dot"
               style={{
@@ -672,41 +628,167 @@ export default function App() {
                 boxShadow: `0 0 8px ${healthStatus?.status === 'ok' ? '#10b981' : '#f59e0b'}`,
               }}
             />
-            {healthStatus?.status === 'ok' ? 'API M8 Conectada' : 'Modo Demostración'}
+            <span>{healthStatus?.status === 'ok' ? 'API M8 Conectada' : 'Modo Demostración'}</span>
           </div>
           <a
-            href="http://localhost:3000/api/docs"
+            href={API_DOCS_URL}
             target="_blank"
             rel="noreferrer"
-            className="btn btn-secondary"
-            style={{ fontSize: '12px', padding: '6px 12px', textDecoration: 'none' }}
+            className="btn btn-secondary w-full text-xs py-2 justify-center"
           >
             <ExternalLink size={14} /> Swagger OpenAPI
           </a>
           <a
-            href="http://localhost:8025"
+            href={MAILPIT_URL}
             target="_blank"
             rel="noreferrer"
-            className="btn btn-secondary"
-            style={{ fontSize: '12px', padding: '6px 12px', textDecoration: 'none' }}
+            className="btn btn-secondary w-full text-xs py-2 justify-center"
           >
             <Mail size={14} /> Bandeja Mailpit
           </a>
         </div>
       </aside>
 
+      {/* ─── SIDEBAR ESCRITORIO Y TABLET (>= 768px) ────────────────────────── */}
+      <aside className="sidebar">
+        <div className="brand-header">
+          <div className="brand-logo" title="Módulo 8">M8</div>
+          <div className="brand-text">
+            <h1>Módulo 8</h1>
+            <p>Grupo 10 · Software 2026</p>
+          </div>
+        </div>
+
+        <nav className="nav-menu" aria-label="Navegación principal">
+          <button
+            id="nav-overview"
+            title="Resumen General"
+            className={`nav-item ${activeTab === 'overview' ? 'active' : ''}`}
+            onClick={() => setActiveTab('overview')}
+          >
+            <Layers size={18} />
+            <span>Resumen General</span>
+          </button>
+          <button
+            id="nav-tickets"
+            title="Soporte & Tickets (RF-8.7)"
+            className={`nav-item ${activeTab === 'tickets' ? 'active' : ''}`}
+            onClick={() => setActiveTab('tickets')}
+          >
+            <LifeBuoy size={18} />
+            <span>Soporte & Tickets</span>
+          </button>
+          <button
+            id="nav-notifications"
+            title="Notificaciones (RF-8.1, 8.6)"
+            className={`nav-item ${activeTab === 'notifications' ? 'active' : ''}`}
+            onClick={() => setActiveTab('notifications')}
+          >
+            <Bell size={18} />
+            <span>Notificaciones</span>
+          </button>
+          <button
+            id="nav-documents"
+            title="Comprobantes PDF (RF-8.4, 8.5)"
+            className={`nav-item ${activeTab === 'documents' ? 'active' : ''}`}
+            onClick={() => setActiveTab('documents')}
+          >
+            <FileText size={18} />
+            <span>Comprobantes PDF</span>
+          </button>
+          <button
+            id="nav-qr"
+            title="Verificación QR (RF-8.3)"
+            className={`nav-item ${activeTab === 'qr' ? 'active' : ''}`}
+            onClick={() => setActiveTab('qr')}
+          >
+            <QrCode size={18} />
+            <span>Verificación QR</span>
+          </button>
+          <button
+            id="nav-simulator"
+            title="Simulador de Eventos"
+            className={`nav-item ${activeTab === 'simulator' ? 'active' : ''}`}
+            onClick={() => setActiveTab('simulator')}
+          >
+            <PlayCircle size={18} />
+            <span>Simulador Eventos</span>
+          </button>
+        </nav>
+
+        <div className="sidebar-footer">
+          <div className="status-pill" title={healthStatus?.status === 'ok' ? 'API M8 Conectada' : 'Modo Demostración'}>
+            <span
+              className="status-dot"
+              style={{
+                backgroundColor: healthStatus?.status === 'ok' ? '#10b981' : '#f59e0b',
+                boxShadow: `0 0 8px ${healthStatus?.status === 'ok' ? '#10b981' : '#f59e0b'}`,
+              }}
+            />
+            <span>{healthStatus?.status === 'ok' ? 'API M8 Conectada' : 'Demostración'}</span>
+          </div>
+          <a
+            href={API_DOCS_URL}
+            target="_blank"
+            rel="noreferrer"
+            title="Documentación Swagger OpenAPI"
+            className="btn btn-secondary"
+            style={{ fontSize: '12px', padding: '6px 12px', textDecoration: 'none' }}
+          >
+            <ExternalLink size={14} /> <span>OpenAPI</span>
+          </a>
+          <a
+            href={MAILPIT_URL}
+            target="_blank"
+            rel="noreferrer"
+            title="Bandeja de Correo Mailpit"
+            className="btn btn-secondary"
+            style={{ fontSize: '12px', padding: '6px 12px', textDecoration: 'none' }}
+          >
+            <Mail size={14} /> <span>Mailpit</span>
+          </a>
+        </div>
+      </aside>
+
       <main className="main-content">
         <header className="top-bar">
-          <h2 className="page-title">
-            {activeTab === 'overview' && 'Panel de Control - Módulo 8'}
-            {activeTab === 'tickets' && 'Gestión de Tickets y Soporte (RF-8.7)'}
-            {activeTab === 'notifications' && 'Notificaciones y Auditoría (RF-8.1, RF-8.6)'}
-            {activeTab === 'documents' && 'Emisión y Descarga de Comprobantes PDF (RF-8.4, RF-8.5)'}
-            {activeTab === 'qr' && 'Generador y Escáner de Códigos QR (RF-8.3)'}
-            {activeTab === 'simulator' && 'Emulador de Eventos Asíncronos (M5, M6, M7, M9)'}
-          </h2>
-          <div className="top-bar-actions">
-            <span style={{ fontSize: '13px', color: '#9ca3af' }}>Plataforma de Movilidad Urbana</span>
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+            <button
+              type="button"
+              id="btn-mobile-menu"
+              aria-label={mobileMenuOpen ? "Cerrar menú de navegación" : "Abrir menú de navegación"}
+              aria-expanded={mobileMenuOpen}
+              aria-controls="mobile-drawer"
+              onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
+              className="p-2 -ml-1 rounded-xl border border-white/10 bg-slate-800/60 hover:bg-slate-800 text-slate-300 hover:text-white md:hidden transition-colors"
+            >
+              {mobileMenuOpen ? <X size={20} /> : <Menu size={20} />}
+            </button>
+
+            <div className="min-w-0">
+              <h2 className="page-title truncate">
+                {activeTab === 'overview' && 'Panel de Control - Módulo 8'}
+                {activeTab === 'tickets' && 'Gestión de Tickets y Soporte (RF-8.7)'}
+                {activeTab === 'notifications' && 'Notificaciones y Auditoría (RF-8.1, RF-8.6)'}
+                {activeTab === 'documents' && 'Emisión y Descarga PDF (RF-8.4, RF-8.5)'}
+                {activeTab === 'qr' && 'Generador y Escáner QR (RF-8.3)'}
+                {activeTab === 'simulator' && 'Emulador de Eventos (M5, M6, M7, M9)'}
+              </h2>
+            </div>
+          </div>
+
+          <div className="top-bar-actions shrink-0">
+            <span className="text-xs text-slate-400 hidden sm:inline">Plataforma de Movilidad Urbana</span>
+            <div className="md:hidden">
+              <span
+                className="inline-block w-2.5 h-2.5 rounded-full"
+                style={{
+                  backgroundColor: healthStatus?.status === 'ok' ? '#10b981' : '#f59e0b',
+                  boxShadow: `0 0 8px ${healthStatus?.status === 'ok' ? '#10b981' : '#f59e0b'}`,
+                }}
+                title={healthStatus?.status === 'ok' ? 'API M8 Conectada' : 'Modo Demostración'}
+              />
+            </div>
           </div>
         </header>
 
@@ -717,7 +799,7 @@ export default function App() {
               <div className="stats-grid">
                 <div className="glass-card stat-item">
                   <span className="stat-label">Tickets en Supabase</span>
-                  <span className="stat-value" style={{ color: '#6366f1' }}>{tickets.length}</span>
+                  <span className="stat-value" style={{ color: '#6366f1' }}>{ticketTotal ?? '—'}</span>
                 </div>
                 <div className="glass-card stat-item">
                   <span className="stat-label">Notificaciones Registradas</span>
@@ -740,7 +822,7 @@ export default function App() {
                 <p style={{ color: '#9ca3af', fontSize: '14px', lineHeight: '1.6' }}>
                   El microservicio implementa arquitectura hexagonal desacoplando el núcleo de dominio de la infraestructura (Prisma ORM sobre Supabase Cloud, Redis 7 para atomicidad de QR de un solo uso, RabbitMQ para eventos de fin de viaje y reservas, y Nodemailer sobre Mailpit para entrega de comprobantes oficiales con PDF vectorial).
                 </p>
-                <div style={{ display: 'flex', gap: '12px', marginTop: '20px', flexWrap: 'wrap' }}>
+                <div className="flex flex-wrap gap-2.5 sm:gap-3 mt-4">
                   <button className="btn btn-primary" onClick={() => setActiveTab('simulator')}>
                     <PlayCircle size={16} /> Probar Simulador de Eventos
                   </button>
@@ -751,7 +833,7 @@ export default function App() {
                     <LifeBuoy size={16} /> Ver Tickets en Vivo
                   </button>
                   <a
-                    href="http://localhost:8025"
+                    href={MAILPIT_URL}
                     target="_blank"
                     rel="noreferrer"
                     className="btn btn-secondary"
@@ -766,7 +848,7 @@ export default function App() {
                 <h3 style={{ marginBottom: '16px', fontSize: '16px', display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <Layers size={18} /> Componentes de Infraestructura y Persistencia (RNF-04 / RNF-05)
                 </h3>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '16px' }}>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
                   <div style={{ padding: '12px', background: 'rgba(0,0,0,0.2)', borderRadius: '8px' }}>
                     <div style={{ fontSize: '12px', color: '#9ca3af' }}>PostgreSQL Cloud</div>
                     <div style={{ fontWeight: 600, color: '#10b981', marginTop: '4px' }}>Supabase Conectado</div>
@@ -792,221 +874,20 @@ export default function App() {
             </>
           )}
 
-          {/* ─── TAB: TICKETS (RF-8.7) ─────────────────────────────────────────── */}
+          {/* ─── TAB: TICKETS (RF-8.7 / RNF-15: BACKOFFICE DE OPERADORES) ─────── */}
           {activeTab === 'tickets' && (
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 360px', gap: '24px' }}>
-              <div className="glass-card">
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '12px' }}>
-                  <h3 style={{ fontSize: '18px' }}>Listado de Tickets en Supabase ({tickets.length})</h3>
-                  <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                    <select
-                      className="form-select"
-                      style={{ padding: '6px 10px', fontSize: '12px' }}
-                      value={ticketFilterStatus}
-                      onChange={(e) => setTicketFilterStatus(e.target.value)}
-                    >
-                      <option value="ALL">Todos los Estados</option>
-                      <option value="OPEN">OPEN</option>
-                      <option value="IN_PROGRESS">IN_PROGRESS</option>
-                      <option value="RESOLVED">RESOLVED</option>
-                      <option value="CLOSED">CLOSED</option>
-                    </select>
-                    <input
-                      className="form-input"
-                      placeholder="Filtrar por Ref ID..."
-                      style={{ padding: '6px 10px', fontSize: '12px', width: '130px' }}
-                      value={ticketFilterRef}
-                      onChange={(e) => setTicketFilterRef(e.target.value)}
-                    />
-                    <button className="btn btn-secondary btn-sm" onClick={fetchTickets}>
-                      <RefreshCw size={14} className={loadingTickets ? 'spin' : ''} />
-                    </button>
-                  </div>
-                </div>
-
-                {ticketActionMsg && (
-                  <div
-                    style={{
-                      marginBottom: '14px',
-                      padding: '10px 14px',
-                      borderRadius: '8px',
-                      background: ticketActionMsg.type === 'success' ? 'rgba(16, 185, 129, 0.15)' : 'rgba(239, 68, 68, 0.15)',
-                      color: ticketActionMsg.type === 'success' ? '#10b981' : '#ef4444',
-                      fontSize: '13px',
-                    }}
-                  >
-                    {ticketActionMsg.text}
-                  </div>
-                )}
-
-                <div className="table-container">
-                  <table className="custom-table">
-                    <thead>
-                      <tr>
-                        <th>Código</th>
-                        <th>Ref</th>
-                        <th>Asunto</th>
-                        <th>Estado</th>
-                        <th>Fecha</th>
-                        <th>Acción</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {tickets.length === 0 ? (
-                        <tr>
-                          <td colSpan={6} style={{ textAlign: 'center', color: '#6b7280', padding: '24px' }}>
-                            {loadingTickets ? 'Cargando tickets de Supabase...' : 'No se encontraron tickets con los filtros aplicados.'}
-                          </td>
-                        </tr>
-                      ) : (
-                        tickets.map((t) => (
-                          <tr key={t.id}>
-                            <td style={{ fontWeight: 600, fontFamily: 'monospace' }}>{t.ticketNumber}</td>
-                            <td>
-                              <span className="badge badge-info">{t.referenceType}: {t.referenceId}</span>
-                            </td>
-                            <td>
-                              <div style={{ fontWeight: 500 }}>{t.subject}</div>
-                              <div style={{ fontSize: '12px', color: '#9ca3af', maxWidth: '240px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                                {t.description}
-                              </div>
-                            </td>
-                            <td>
-                              <span
-                                className={`badge ${
-                                  t.status === 'RESOLVED'
-                                    ? 'badge-success'
-                                    : t.status === 'IN_PROGRESS'
-                                    ? 'badge-info'
-                                    : t.status === 'OPEN'
-                                    ? 'badge-warning'
-                                    : 'badge-secondary'
-                                }`}
-                              >
-                                {t.status}
-                              </span>
-                            </td>
-                            <td style={{ color: '#9ca3af', fontSize: '12px' }}>
-                              {new Date(t.createdAt).toLocaleDateString()}
-                            </td>
-                            <td>
-                              {t.status === 'OPEN' && (
-                                <button
-                                  className="btn btn-secondary btn-sm"
-                                  onClick={() => handleAdvanceTicketStatus(t.id, 'OPEN')}
-                                  title="Avanzar a IN_PROGRESS"
-                                >
-                                  Iniciar <ArrowRight size={12} />
-                                </button>
-                              )}
-                              {t.status === 'IN_PROGRESS' && (
-                                <button
-                                  className="btn btn-success btn-sm"
-                                  onClick={() => handleAdvanceTicketStatus(t.id, 'IN_PROGRESS')}
-                                  title="Avanzar a RESOLVED"
-                                >
-                                  Resolver <CheckCircle size={12} />
-                                </button>
-                              )}
-                              {t.status === 'RESOLVED' && (
-                                <button
-                                  className="btn btn-secondary btn-sm"
-                                  onClick={() => handleAdvanceTicketStatus(t.id, 'RESOLVED')}
-                                  title="Cerrar ticket definitivamente"
-                                >
-                                  Cerrar
-                                </button>
-                              )}
-                              {t.status === 'CLOSED' && (
-                                <span style={{ fontSize: '11px', color: '#6b7280' }}>Finalizado</span>
-                              )}
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              <div className="glass-card">
-                <h3 style={{ marginBottom: '16px', fontSize: '18px' }}>Crear Ticket (RF-8.7)</h3>
-                <form onSubmit={handleCreateTicket} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                  <div className="form-group">
-                    <label className="form-label">ID de Referencia</label>
-                    <input
-                      id="input-ticket-ref"
-                      className="form-input"
-                      placeholder="Ej. trip-9821 / res-504"
-                      required
-                      value={newTicket.referenceId}
-                      onChange={(e) => setNewTicket({ ...newTicket, referenceId: e.target.value })}
-                    />
-                  </div>
-                  <div className="form-group">
-                    <label className="form-label">Tipo de Referencia</label>
-                    <select
-                      className="form-select"
-                      value={newTicket.referenceType}
-                      onChange={(e) => setNewTicket({ ...newTicket, referenceType: e.target.value })}
-                    >
-                      <option value="TRIP">Viaje (TRIP)</option>
-                      <option value="RESERVATION">Reserva (RESERVATION)</option>
-                      <option value="PAYMENT">Pago (PAYMENT)</option>
-                      <option value="OTHER">Otro (OTHER)</option>
-                    </select>
-                  </div>
-                  <div className="form-group">
-                    <label className="form-label">Asunto (Mín. 5 letras)</label>
-                    <input
-                      id="input-ticket-subject"
-                      className="form-input"
-                      placeholder="Resumen del reclamo o consulta"
-                      required
-                      minLength={5}
-                      value={newTicket.subject}
-                      onChange={(e) => setNewTicket({ ...newTicket, subject: e.target.value })}
-                    />
-                  </div>
-                  <div className="form-group">
-                    <label className="form-label">Descripción (Mín. 10 letras)</label>
-                    <textarea
-                      id="input-ticket-desc"
-                      className="form-textarea"
-                      rows={3}
-                      placeholder="Detalle completo de la solicitud..."
-                      required
-                      minLength={10}
-                      value={newTicket.description}
-                      onChange={(e) => setNewTicket({ ...newTicket, description: e.target.value })}
-                    />
-                  </div>
-                  <div className="form-group">
-                    <label className="form-label">Creado Por (Email o Usuario)</label>
-                    <input
-                      className="form-input"
-                      required
-                      value={newTicket.createdBy}
-                      onChange={(e) => setNewTicket({ ...newTicket, createdBy: e.target.value })}
-                    />
-                  </div>
-                  <button id="btn-submit-ticket" type="submit" className="btn btn-primary" style={{ marginTop: '8px' }}>
-                    <Send size={16} /> Abrir Ticket en Supabase
-                  </button>
-                </form>
-              </div>
-            </div>
+            <TicketsBackoffice apiBase={API_BASE} />
           )}
 
           {/* ─── TAB: NOTIFICACIONES (RF-8.1, RF-8.6) ───────────────────────────── */}
           {activeTab === 'notifications' && (
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 360px', gap: '24px' }}>
-              <div className="glass-card">
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '12px' }}>
+            <div className="grid grid-cols-1 lg:grid-cols-[1fr_360px] gap-6 w-full min-w-0">
+              <div className="glass-card min-w-0">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
                   <h3 style={{ fontSize: '18px' }}>Auditoría y Logs de Envíos en Supabase ({notifications.length})</h3>
-                  <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                  <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
                     <select
-                      className="form-select"
+                      className="form-select flex-1 sm:flex-initial"
                       style={{ padding: '6px 10px', fontSize: '12px' }}
                       value={notifFilterStatus}
                       onChange={(e) => setNotifFilterStatus(e.target.value)}
@@ -1017,17 +898,35 @@ export default function App() {
                       <option value="PENDING">PENDING</option>
                     </select>
                     <input
-                      className="form-input"
+                      className="form-input flex-1 sm:w-40 sm:flex-initial"
                       placeholder="Filtrar por Destinatario..."
-                      style={{ padding: '6px 10px', fontSize: '12px', width: '150px' }}
+                      style={{ padding: '6px 10px', fontSize: '12px' }}
                       value={notifFilterRecipient}
                       onChange={(e) => setNotifFilterRecipient(e.target.value)}
                     />
-                    <button className="btn btn-secondary btn-sm" onClick={fetchNotifications}>
+                    <button className="btn btn-secondary btn-sm" onClick={fetchNotifications} aria-label="Refrescar notificaciones">
                       <RefreshCw size={14} className={loadingNotifs ? 'spin' : ''} />
                     </button>
                   </div>
                 </div>
+
+                {retryNotifMsg && (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    style={{
+                      marginBottom: '12px',
+                      padding: '10px 14px',
+                      borderRadius: '8px',
+                      fontSize: '13px',
+                      background: retryNotifMsg.type === 'success' ? 'rgba(16, 185, 129, 0.12)' : 'rgba(245, 158, 11, 0.12)',
+                      border: `1px solid ${retryNotifMsg.type === 'success' ? '#10b981' : '#f59e0b'}`,
+                      color: retryNotifMsg.type === 'success' ? '#10b981' : '#f59e0b',
+                    }}
+                  >
+                    {retryNotifMsg.text}
+                  </div>
+                )}
 
                 <div className="table-container">
                   <table className="custom-table">
@@ -1040,12 +939,13 @@ export default function App() {
                         <th>Estado</th>
                         <th>Reintentos</th>
                         <th>Fecha</th>
+                        <th>Acción</th>
                       </tr>
                     </thead>
                     <tbody>
                       {notifications.length === 0 ? (
                         <tr>
-                          <td colSpan={7} style={{ textAlign: 'center', color: '#6b7280', padding: '24px' }}>
+                          <td colSpan={8} style={{ textAlign: 'center', color: '#6b7280', padding: '24px' }}>
                             {loadingNotifs ? 'Cargando registros...' : 'No hay registros de notificaciones con estos filtros.'}
                           </td>
                         </tr>
@@ -1081,6 +981,23 @@ export default function App() {
                             </td>
                             <td style={{ color: '#9ca3af', fontSize: '11px' }}>
                               {new Date(n.createdAt).toLocaleTimeString()}
+                            </td>
+                            <td>
+                              {n.status === 'FAILED' ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  style={{ padding: '3px 8px', fontSize: '11px' }}
+                                  disabled={retryingNotifId !== null}
+                                  onClick={() => handleRetryNotification(n.id)}
+                                  aria-label={`Reintentar notificación ${n.id}`}
+                                >
+                                  <RefreshCw size={12} className={retryingNotifId === n.id ? 'spin' : ''} />
+                                  {retryingNotifId === n.id ? 'Reintentando...' : 'Reintentar'}
+                                </button>
+                              ) : (
+                                <span style={{ color: '#6b7280', fontSize: '11px' }}>-</span>
+                              )}
                             </td>
                           </tr>
                         ))
@@ -1170,8 +1087,8 @@ export default function App() {
 
           {/* ─── TAB: COMPROBANTES Y PDF (RF-8.4, RF-8.5) ───────────────────────── */}
           {activeTab === 'documents' && (
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '24px' }}>
-              <div className="glass-card">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 w-full min-w-0">
+              <div className="glass-card min-w-0">
                 <h3 style={{ marginBottom: '16px', fontSize: '18px', display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <FileText size={18} /> Registrar Comprobante de Viaje (RF-8.4)
                 </h3>
@@ -1179,7 +1096,7 @@ export default function App() {
                   Persiste los metadatos del viaje en PostgreSQL Supabase con idempotencia por tripId. El PDF se genera bajo demanda vectorialmente al descargar.
                 </p>
                 <form onSubmit={handleRegisterReceipt} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div className="form-group">
                       <label className="form-label">ID del Viaje (tripId)</label>
                       <input
@@ -1211,7 +1128,7 @@ export default function App() {
                     />
                   </div>
 
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div className="form-group">
                       <label className="form-label">Importe Total (ARS)</label>
                       <input
@@ -1267,14 +1184,14 @@ export default function App() {
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
                 {/* Descarga directa de PDF */}
-                <div className="glass-card">
+                <div className="glass-card min-w-0">
                   <h3 style={{ marginBottom: '14px', fontSize: '18px', display: 'flex', alignItems: 'center', gap: '8px' }}>
                     <Download size={18} /> Descargar PDF Oficial (RF-8.4)
                   </h3>
                   <p style={{ color: '#9ca3af', fontSize: '13px', marginBottom: '14px' }}>
                     Genera bajo demanda el archivo binario PDF mediante el adaptador vectorial PDFKit y lo descarga en el navegador.
                   </p>
-                  <div style={{ display: 'flex', gap: '10px' }}>
+                  <div className="flex flex-col sm:flex-row gap-2.5 sm:gap-3">
                     <input
                       className="form-input"
                       placeholder="Ingresá el tripId del comprobante"
@@ -1282,7 +1199,7 @@ export default function App() {
                       onChange={(e) => setDownloadTripId(e.target.value)}
                     />
                     <button
-                      className="btn btn-secondary"
+                      className="btn btn-secondary shrink-0"
                       onClick={() => handleDownloadPdf(downloadTripId)}
                     >
                       <Download size={16} /> Descargar PDF
@@ -1291,7 +1208,7 @@ export default function App() {
                 </div>
 
                 {/* Reenvío por Correo */}
-                <div className="glass-card">
+                <div className="glass-card min-w-0">
                   <h3 style={{ marginBottom: '14px', fontSize: '18px', display: 'flex', alignItems: 'center', gap: '8px' }}>
                     <Mail size={18} /> Reenviar Comprobante con PDF Adjunto (RF-8.5)
                   </h3>
@@ -1299,7 +1216,7 @@ export default function App() {
                     Regenera el PDF con la fecha y código originales y lo despacha como archivo adjunto al correo indicado a través de Nodemailer / Mailpit.
                   </p>
                   <form onSubmit={handleResendReceipt} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3">
                       <div className="form-group">
                         <label className="form-label">ID del Viaje</label>
                         <input
@@ -1341,7 +1258,7 @@ export default function App() {
                       {resendResult.success && (
                         <div style={{ marginTop: '8px' }}>
                           <a
-                            href="http://localhost:8025"
+                            href={MAILPIT_URL}
                             target="_blank"
                             rel="noreferrer"
                             style={{ color: '#38bdf8', textDecoration: 'underline', fontSize: '12px' }}
@@ -1357,102 +1274,8 @@ export default function App() {
             </div>
           )}
 
-          {/* ─── TAB: QR (RF-8.3, RNF-08) ──────────────────────────────────────── */}
-          {activeTab === 'qr' && (
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '24px' }}>
-              <div className="glass-card">
-                <h3 style={{ marginBottom: '16px', fontSize: '18px' }}>Generar QR Temporal de Un Solo Uso (RF-8.3)</h3>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                  <div className="form-group">
-                    <label className="form-label">ID del Viaje Asignado</label>
-                    <input
-                      id="input-qr-trip"
-                      className="form-input"
-                      value={qrTripId}
-                      onChange={(e) => setQrTripId(e.target.value)}
-                    />
-                  </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-                    <div className="form-group">
-                      <label className="form-label">ID del Pasajero</label>
-                      <input
-                        className="form-input"
-                        value={qrPassengerId}
-                        onChange={(e) => setQrPassengerId(e.target.value)}
-                      />
-                    </div>
-                    <div className="form-group">
-                      <label className="form-label">TTL en Segundos (Redis)</label>
-                      <input
-                        type="number"
-                        className="form-input"
-                        value={qrTtlSeconds}
-                        onChange={(e) => setQrTtlSeconds(Number(e.target.value))}
-                      />
-                    </div>
-                  </div>
-
-                  <button id="btn-generate-qr" className="btn btn-primary" onClick={handleGenerateQr}>
-                    <QrCode size={16} /> Generar Código QR
-                  </button>
-
-                  {generatedQr && (
-                    <div style={{ marginTop: '16px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px' }}>
-                      <div className="qr-preview-box">
-                        <img src={generatedQr.qrDataUrl} alt="QR Code" style={{ width: '180px', height: '180px' }} />
-                      </div>
-                      <span style={{ fontSize: '12px', color: '#9ca3af', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                        <Clock size={14} /> Expira: {new Date(generatedQr.expiresAt).toLocaleTimeString()} (TTL: {generatedQr.ttlSeconds}s)
-                      </span>
-                      <code style={{ fontSize: '11px', background: 'rgba(0,0,0,0.3)', padding: '6px 12px', borderRadius: '6px' }}>
-                        Token: {generatedQr.token}
-                      </code>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              <div className="glass-card">
-                <h3 style={{ marginBottom: '16px', fontSize: '18px' }}>Escanear y Consumir QR (Conductor / RF-6.4)</h3>
-                <p style={{ color: '#9ca3af', fontSize: '13px', marginBottom: '14px' }}>
-                  El conductor escanea el código para habilitar el inicio del viaje. La verificación utiliza consumo atómico en Redis (RNF-08), por lo que solo puede validarse exitosamente una única vez.
-                </p>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                  <div className="form-group">
-                    <label className="form-label">Token del QR Escaneado</label>
-                    <input
-                      id="input-verify-token"
-                      className="form-input"
-                      placeholder="Token escaneado..."
-                      value={verifyToken}
-                      onChange={(e) => setVerifyToken(e.target.value)}
-                    />
-                  </div>
-                  <button id="btn-verify-qr" className="btn btn-secondary" onClick={handleVerifyQr} disabled={verifyLoading}>
-                    <ShieldCheck size={16} /> {verifyLoading ? 'Verificando...' : 'Verificar y Quemar Token (200 OK)'}
-                  </button>
-
-                  {verifyResult && (
-                    <div
-                      style={{
-                        marginTop: '16px',
-                        padding: '16px',
-                        borderRadius: '12px',
-                        background: verifyResult.valid ? 'rgba(16, 185, 129, 0.1)' : 'rgba(239, 68, 68, 0.1)',
-                        border: `1px solid ${verifyResult.valid ? '#10b981' : '#ef4444'}`,
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: verifyResult.valid ? '#10b981' : '#ef4444', fontWeight: 600 }}>
-                        {verifyResult.valid ? <CheckCircle size={18} /> : <AlertTriangle size={18} />}
-                        {verifyResult.valid ? 'Verificación Exitosa' : 'Verificación Fallida (Quemado o Expirado)'}
-                      </div>
-                      <p style={{ fontSize: '13px', marginTop: '6px', color: '#e5e7eb' }}>{verifyResult.message}</p>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-          )}
+          {/* ─── TAB: QR (RF-8.3, RNF-08, RNF-15) ───────────────────────────────── */}
+          {activeTab === 'qr' && <QrValidatorPanel apiBase={API_BASE} />}
 
           {/* ─── TAB: SIMULADOR (M5, M6, M7, M9 - RF-8.8, RNF-15) ───────────────── */}
           {activeTab === 'simulator' && (
@@ -1470,38 +1293,25 @@ export default function App() {
               </div>
 
               {/* ─── BANNER ACCESO DIRECTO MAILPIT (LOCALHOST:8025) ─── */}
-              <div
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  background: 'linear-gradient(90deg, rgba(56, 189, 248, 0.12), rgba(99, 102, 241, 0.12))',
-                  padding: '16px 20px',
-                  borderRadius: '12px',
-                  border: '1px solid rgba(56, 189, 248, 0.3)',
-                  marginBottom: '22px',
-                  flexWrap: 'wrap',
-                  gap: '12px',
-                }}
-              >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 sm:p-5 rounded-xl border border-sky-500/30 bg-gradient-to-r from-sky-500/10 to-indigo-500/10 mb-6">
                 <div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#f3f4f6', fontWeight: 600, fontSize: '14px' }}>
-                    <Mail size={18} color="#38bdf8" />
+                  <div className="flex items-center gap-2 text-slate-100 font-semibold text-sm">
+                    <Mail size={18} className="text-sky-400" />
                     Bandeja Local de Correos (Mailpit)
                   </div>
-                  <div style={{ color: '#9ca3af', fontSize: '12px', marginTop: '2px' }}>
+                  <div className="text-xs text-slate-400 mt-0.5">
                     Consultá los correos de la simulación en el buzón local.
                   </div>
                 </div>
                 <a
                   id="btn-open-mailpit"
-                  href="http://localhost:8025"
+                  href={MAILPIT_URL}
                   target="_blank"
                   rel="noreferrer"
-                  className="btn btn-primary"
+                  className="btn btn-primary text-xs sm:text-sm py-2 px-3 sm:px-4 shrink-0"
                   style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '8px' }}
                 >
-                  <Mail size={15} /> Abrir Mailpit (localhost:8025) <ExternalLink size={14} />
+                  <Mail size={15} /> Abrir Mailpit <ExternalLink size={14} />
                 </a>
               </div>
 
@@ -1531,7 +1341,7 @@ export default function App() {
                       <span style={{ fontSize: '11px', color: '#9ca3af' }}>{lastEventResponse.timestamp}</span>
                     </div>
 
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '12px', fontSize: '12px', color: '#d1d5db' }}>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs text-slate-300">
                       <div>
                         <span style={{ color: '#9ca3af', display: 'block', marginBottom: '2px' }}>ID de Idempotencia (eventoId):</span>
                         <code style={{ background: 'rgba(0,0,0,0.3)', padding: '2px 6px', borderRadius: '4px', fontSize: '11px', color: '#38bdf8' }}>
@@ -1568,7 +1378,7 @@ export default function App() {
               </div>
 
               {/* ─── FORMULARIOS INTERACTIVOS POR MÓDULO (M5, M6, M7, M9) ─── */}
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '20px', marginBottom: '24px' }}>
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-5 mb-6 w-full min-w-0">
                 {/* ── M5: Solicitud de Viaje ── */}
                 <form onSubmit={event => void handleDispatchOfficialEvent(event, 'M5')} style={{ padding: '16px', background: 'rgba(0,0,0,0.2)', borderRadius: '12px', border: '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
                   <div>
@@ -1634,7 +1444,7 @@ export default function App() {
                           onChange={(e) => setSimM5TripRequest({ ...simM5TripRequest, destination: e.target.value })}
                         />
                       </div>
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         <div className="form-group">
                           <label htmlFor="sim-m5-vehiculo" className="form-label" style={{ fontSize: '11px' }}>Vehículo</label>
                           <select
@@ -1749,7 +1559,7 @@ export default function App() {
                       </div>
                       <div className="form-group">
                         <label className="form-label" style={{ fontSize: '11px' }}>Origen y Destino</label>
-                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                           <input
                             className="form-input"
                             style={{ padding: '5px 8px', fontSize: '12px' }}
@@ -1972,32 +1782,27 @@ export default function App() {
               </div>
 
               {/* ─── CONSOLA DE AUDITORÍA CON FILTROS DINÁMICOS Y BUSCADOR (RNF-15) ─── */}
-              <div style={{ background: '#070a11', padding: '16px 20px', borderRadius: '12px', border: '1px solid var(--border-color)' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px', flexWrap: 'wrap', gap: '12px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-                    <h4 style={{ fontSize: '14px', color: '#f3f4f6', margin: 0, fontWeight: 600 }}>
+              <div className="bg-[#070a11] p-4 sm:p-5 rounded-xl border border-white/10 w-full min-w-0">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 mb-3.5">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <h4 className="text-sm font-semibold text-slate-100">
                       Consola de Eventos en Tiempo Real ({simulationLog.length})
                     </h4>
                     {/* Filtros dinámicos por módulo */}
-                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                      <span style={{ fontSize: '11px', color: '#9ca3af', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-[11px] text-slate-400 flex items-center gap-1">
                         <Filter size={12} /> Módulo:
                       </span>
-                      <div style={{ display: 'inline-flex', background: 'rgba(255,255,255,0.06)', borderRadius: '6px', padding: '2px' }}>
+                      <div className="inline-flex bg-white/5 rounded-lg p-0.5 border border-white/5">
                         {(['ALL', ...simulatorModules] as const).map((m) => (
                           <button
                             key={m}
                             aria-pressed={simModuleFilter === m}
-                            style={{
-                              background: simModuleFilter === m ? '#6366f1' : 'transparent',
-                              color: simModuleFilter === m ? '#fff' : '#9ca3af',
-                              border: 'none',
-                              padding: '4px 10px',
-                              fontSize: '11px',
-                              borderRadius: '4px',
-                              cursor: 'pointer',
-                              fontWeight: simModuleFilter === m ? 600 : 400,
-                            }}
+                            className={`px-2.5 py-1 text-[11px] rounded-md transition-colors ${
+                              simModuleFilter === m
+                                ? 'bg-indigo-600 font-semibold text-white'
+                                : 'text-slate-400 hover:text-white'
+                            }`}
                             onClick={() => setSimModuleFilter(m)}
                           >
                             {m === 'ALL' ? 'Todos' : m}
@@ -2008,22 +1813,22 @@ export default function App() {
                   </div>
 
                   {/* Buscador reactivo en vivo */}
-                  <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                    <div style={{ position: 'relative' }}>
+                  <div className="flex items-center gap-2 w-full lg:w-auto">
+                    <div className="relative flex-1 lg:w-60">
                       <input
-                        className="form-input"
+                        className="form-input w-full"
                         type="search"
                         aria-label="Buscar eventos por ID, tipo o correo"
-                        placeholder="Buscar por ID, evento o email..."
-                        style={{ padding: '6px 10px 6px 28px', fontSize: '12px', width: '220px' }}
+                        placeholder="Buscar ID, evento o email..."
+                        style={{ padding: '6px 10px 6px 28px', fontSize: '12px' }}
                         value={simSearchFilter}
                         onChange={(e) => setSimSearchFilter(e.target.value)}
                       />
-                      <Search size={13} style={{ position: 'absolute', left: '9px', top: '50%', transform: 'translateY(-50%)', color: '#9ca3af' }} />
+                      <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
                     </div>
                     {simulationLog.length > 0 && (
                       <button
-                        className="btn btn-secondary btn-sm"
+                        className="btn btn-secondary btn-sm shrink-0"
                         style={{ padding: '6px 10px', fontSize: '11px' }}
                         onClick={() => setSimulationLog([])}
                         disabled={submittingEvent}
@@ -2086,7 +1891,17 @@ function SimulationEffects({ event }: { event: SimulationResult }) {
     <>
       <div>
         Comprobante · {event.receipt ? (
-          <a href={`${API_BASE}/comprobantes/${encodeURIComponent(event.receipt.id)}/pdf`}>
+          <a
+            href={`${API_BASE}/comprobantes/${encodeURIComponent(event.receipt.id)}/pdf`}
+            onClick={(e) => {
+              e.preventDefault();
+              void openAuthenticatedPdf(
+                API_BASE,
+                `${API_BASE}/comprobantes/${encodeURIComponent(event.receipt!.id)}/pdf`,
+                `comprobante-${event.receipt!.code}.pdf`,
+              );
+            }}
+          >
             {event.receipt.code} (PDF)
           </a>
         ) : event.receiptTripId ? pending : 'no corresponde a este evento'}

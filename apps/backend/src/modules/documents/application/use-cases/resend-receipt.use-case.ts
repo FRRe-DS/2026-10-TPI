@@ -3,8 +3,11 @@ import {
   Inject,
   NotFoundException,
   BadGatewayException,
+  BadRequestException,
   Logger,
 } from '@nestjs/common';
+import { isEmail } from 'class-validator';
+import { isSyntheticEmail } from '../receipt-policy.util';
 import {
   ReceiptRepositoryPort,
   RECEIPT_REPOSITORY_PORT,
@@ -41,6 +44,16 @@ export class ResendReceiptUseCase {
   ) {}
 
   async execute(dto: ResendReceiptDto): Promise<ResendReceiptResponseDto> {
+    if (
+      !dto.email ||
+      !isEmail(dto.email.trim()) ||
+      isSyntheticEmail(dto.email)
+    ) {
+      throw new BadRequestException(
+        'Se requiere una dirección de email real y válida para reenviar el comprobante.',
+      );
+    }
+
     // 1. Buscar comprobante persistido (por tripId o polimórficamente por comprobanteId/receiptCode)
     let receipt = await this.receiptRepo.findByTripId(dto.tripId);
     if (!receipt && this.receiptRepo.findByIdOrTripId) {
@@ -60,6 +73,9 @@ export class ResendReceiptUseCase {
     const pdfBytes = await this.generateReceiptPdfUseCase.execute({
       tripId: receipt.tripId,
       passengerEmail: receipt.passengerEmail,
+      ...(!receipt.passengerEmail && receipt.passengerId
+        ? { passengerId: receipt.passengerId }
+        : {}),
       amount: receipt.amount,
       currency: receipt.currency,
       driverName: receipt.driverName,

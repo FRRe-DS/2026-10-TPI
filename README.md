@@ -11,7 +11,8 @@
 - [Organización de Roles y Células](ROLES.md): Distribución de responsabilidades para los 9 integrantes (1 Tech Lead + 4 células de 2 personas).
 - [Guía de Gestión en Teams y Trello](GUIA_COLABORADORES.md): Canales de comunicación y tablero Kanban del equipo.
 - [Especificación OpenAPI 3.0](packages/contracts/openapi.yaml): Contrato formal de interfaces de M8.
-- [Pruebas de integración con Testcontainers (Tema 25)](docs/TESTCONTAINERS.md): PostgreSQL temporal, comandos de ejecución y evidencias (ejecución con Docker pendiente).
+- [Cómo probar M8 localmente (smoke test y recorrido de la UI)](docs/PRUEBAS-LOCALES.md): Stack completo, `npm run smoke` y checklist manual.
+- [Pruebas de integración con Testcontainers (Tema 25)](docs/TESTCONTAINERS.md): PostgreSQL temporal, comandos de ejecución y evidencias.
 - [Observabilidad opt-in con Grafana Cloud](docs/OBSERVABILITY.md): Collector local, dashboard, estadísticas Docker y demostraciones de notificaciones y QR.
 
 ---
@@ -200,8 +201,7 @@ Los siguientes requerimientos constituyen la línea base común. La cátedra def
 | RNF-11                                                                                           | Caché y vencimiento      | Redis o alternativa aprobada administrará estado efímero, TTL e invalidación cuando corresponda.                                           | TP2       |
 | RNF-12                                                                                           | Seguridad                | Autenticación, autorización, validación, HTTPS en entornos publicados y controles básicos de vulnerabilidades web.                         | TP2-TP3   |
 | RNF-13                                                                                           | Resiliencia              | Timeouts, reintentos limitados y tratamiento explícito de indisponibilidad sin bloqueos indefinidos.                                       | TP2-TP3   |
-| RNF-14                                                                                           | Salud y diagnóstico      |
-| Health checks, logs estructurados y correlación por identificador de solicitud, viaje o reserva. | TP2-TP3                  |
+| RNF-14                                                                                           | Salud y diagnóstico      | Health checks, logs estructurados y correlación por identificador de solicitud, viaje o reserva.                                           | TP2-TP3   |
 | RNF-15                                                                                           | Usabilidad               | Cliente responsivo con estados claros de espera, confirmación, rechazo, cancelación, error y recuperación.                                 | TP3       |
 | RNF-16                                                                                           | Performance              | El consorcio definirá y medirá al menos una meta del recorrido crítico.                                                                    | TP3       |
 | RNF-17                                                                                           | Automatización           | El repositorio ejecutará build y pruebas automáticamente. La publicación de imágenes será recomendada mediante pipeline.                   | TP2-TP3   |
@@ -230,3 +230,130 @@ Los siguientes requerimientos constituyen la línea base común. La cátedra def
 | M7         | Grupo 11  |
 | M8         | Grupo 10  |
 | M9         | Grupo 9   |
+
+---
+
+### Seguridad y Autenticación JWT / Keycloak (RNF-12)
+
+Todos los endpoints del Módulo 8 (excepto `GET /health` y `GET /api/v1/health`) están protegidos mediante los guards globales `JwtAuthGuard` (autenticación HTTP `401`) y `RolesGuard` (autorización RBAC HTTP `403`), devolviendo errores en formato RFC 9457 (`application/problem+json`).
+
+#### Validación criptográfica contra Keycloak (JWKS)
+
+El backend valida cada `Authorization: Bearer <JWT>` con `jsonwebtoken` y `jwks-rsa`:
+
+- Verifica la firma criptográfica asimétrica contra el endpoint JWKS confiable configurado en `AUTH_JWKS_URI` (nunca utiliza URLs `jku`/`x5u` embebidas en el token).
+- Restringe algoritmos permitidos (`AUTH_JWT_ALGORITHMS`, por defecto `RS256,RS384,RS512,ES256`; rechaza `alg: none` y algoritmos simétricos `HS*`).
+- Valida obligatoriamente `exp`, `nbf` (si está presente), `sub`, `iss` (`AUTH_JWT_ISSUER`) y `aud` (`AUTH_JWT_AUDIENCE`).
+- Extrae roles **únicamente después de verificar la firma**, reconociendo:
+  - `role`, `rol`, `roles`
+  - `realm_access.roles` (roles de realm en Keycloak)
+  - `resource_access[<clientId>].roles` para los `clientId` confiables listados en `AUTH_KEYCLOAK_CLIENT_IDS`
+- Nunca registra el token JWT completo ni secretos en los logs.
+
+#### Configuración de Keycloak (Consorcio 2 / M1)
+
+Definir en `.env` con los valores reales provistos por M1:
+
+```dotenv
+AUTH_JWKS_URI="https://<KEYCLOAK_HOST>/realms/<REALM>/protocol/openid-connect/certs"
+AUTH_JWT_ISSUER="https://<KEYCLOAK_HOST>/realms/<REALM>"
+AUTH_JWT_AUDIENCE="<AUDIENCE_CONSORCIO>"
+AUTH_JWT_ALGORITHMS="RS256,RS384,RS512,ES256"
+AUTH_KEYCLOAK_CLIENT_IDS="m8-notificaciones,notificaciones-be,grupo-10,grupo-12,grupo-9"
+AUTH_DEV_TOKEN_PROVIDER_ENABLED=false
+```
+
+#### Requisitos para tokens de grupos externos (`M6` Grupo 12, `M9` Grupo 9, `M5`, `M7`)
+
+Para consumir `POST /api/v1/qr/validaciones` o `POST /api/v1/eventos`:
+
+1. Obtener un token vía `client_credentials` en Keycloak (ej. cliente `grupo-12` o `grupo-9`).
+2. El JWT debe estar firmado con RS256/ES256 usando una clave publicada en el JWKS del realm (`kid` presente en header).
+3. Debe incluir `iss`, `aud` coincidentes con la configuración del consorcio, `sub` no vacío y `exp` vigente.
+4. Debe incluir el rol `SERVICIO` en `realm_access.roles`, en `resource_access[<clientId>].roles` (con `<clientId>` autorizado en `AUTH_KEYCLOAK_CLIENT_IDS`), o en el claim de nivel raíz `role`/`rol`/`roles`.
+
+#### Proveedor local de tokens RS256 para desarrollo
+
+Para desarrollo local y operación del dashboard/simulador RNF-15 sin Keycloak externo, el backend ofrece un proveedor efímero RSA-2048 que **solo se activa cuando `NODE_ENV !== 'production'` y `AUTH_DEV_TOKEN_PROVIDER_ENABLED=true`** (en producción permanece bloqueado de forma estricta y responde `404`):
+
+- `GET /api/v1/auth/dev/.well-known/jwks.json` — clave pública JWK efímera de la sesión local.
+- `POST /api/v1/auth/dev/token` — emite un JWT RS256 válido por tiempo acotado para pruebas locales.
+
+#### Ejemplos de peticiones autenticadas
+
+```bash
+# 1. En desarrollo local (si no usás Keycloak), obtener un token RS256 de servicio:
+TOKEN=$(curl -s -X POST http://localhost:3000/api/v1/auth/dev/token \
+  -H "Content-Type: application/json" \
+  -d '{"role":"SERVICIO","sub":"grupo-12"}' | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8'));console.log(d.access_token)")
+
+# 2. Validar un QR (M6 -> M8, requiere rol SERVICIO):
+curl -X POST http://localhost:3000/api/v1/qr/validaciones \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: 550e8400-e29b-41d4-a716-446655440001" \
+  -d '{"token":"<QR_TOKEN>","viajeId":"550e8400-e29b-41d4-a716-446655440010"}'
+
+# 3. Informar un evento de reserva (M9 -> M8, requiere rol SERVICIO):
+curl -X POST http://localhost:3000/api/v1/eventos \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "eventoId":"550e8400-e29b-41d4-a716-446655440055",
+    "tipo":"RESERVA_CONFIRMADA",
+    "origen":"M9",
+    "ocurridoEn":"2026-11-28T15:00:00.000Z",
+    "reservaId":"550e8400-e29b-41d4-a716-446655440066",
+    "destinatarios":[{"usuarioId":"usr-1","rol":"CLIENTE","email":"pasajero@ejemplo.com","canalesPreferidos":["EMAIL"]}]
+  }'
+```
+
+---
+
+### Integración M6 (Grupo 12) ↔ M8 (Grupo 10) y Operación
+
+#### RabbitMQ y eventos nativos de M6 (`m6.events`)
+
+Además del exchange principal `urban_mobility_events` (M5, M7 y M9), el consumidor de M8 enlaza la cola durable `m8_notifications_queue` al exchange de M6 mediante las variables de entorno:
+
+```dotenv
+RABBITMQ_M6_EXCHANGE="m6.events"
+RABBITMQ_M6_EXCHANGE_TYPE=topic
+RABBITMQ_M6_ROUTING_KEYS="trip.created,trip.arrived,trip.started,trip.completed,trip.cancelled"
+```
+
+Mapeo de sobres `EventEnvelope` nativos de M6:
+
+| Routing key / Evento M6 | Tipo en M8 | Comportamiento |
+| --- | --- | --- |
+| `trip.created` (`TripCreated`) | *(omitido)* | Reconocido con ACK sin generar notificaciones (`VIAJE_ASIGNADO` corresponde a M5). |
+| `trip.arrived` (`DriverArrived`) | `VIAJE_ARRIBO_CONDUCTOR` | Registra entregas independientes para cliente y conductor. |
+| `trip.started` (`TripStarted`) | `VIAJE_INICIADO` | Registra entregas independientes para cliente y conductor. |
+| `trip.completed` (`TripCompleted`) | `VIAJE_FINALIZADO` | Registra notificaciones **sin emitir comprobante financiero** cuando no llega un importe real (la emisión con monto real corresponde a `PAGO_CAPTURADO` de M7). |
+| `trip.cancelled` (`TripCancelled`) | `VIAJE_CANCELADO` | Preserva el motivo real de cancelación en el mensaje. |
+
+#### Múltiples destinatarios, contactos ausentes y canales disponibles
+
+- Un mismo `eventoId` admite múltiples destinatarios (`CLIENTE`, `CONDUCTOR`) con estado independiente en `NotificationLog` (`@@unique([eventId, recipientUserId])`) e idempotencia compartida entre REST y RabbitMQ en `ProcessedEvent`.
+- Actualmente **`EMAIL` es el único canal de entrega con proveedor implementado** (SMTP / Nodemailer). Los canales `PUSH` y `SMS` no tienen proveedor configurado y quedan registrados como `FAILED` (`FALLIDA`) sin reintentos automáticos.
+- Cuando un destinatario no informa un email válido (por ejemplo en eventos nativos de M6 que solo incluyen `clientId` y `driverId`), M8 **no genera direcciones sintéticas** ni realiza reintentos SMTP: registra el intento como `FAILED` con el motivo explícito.
+
+#### Validación de QR e `Idempotency-Key`
+
+- `POST /api/v1/qr/validaciones` exige `Authorization: Bearer <JWT>` con rol `SERVICIO` y encabezado `Idempotency-Key` obligatorio de **1 a 255 caracteres** (sin exigir formato UUID v4), aceptando la clave determinista de 72 caracteres utilizada por M6 (`qr-<viajeId>-<sha256(token)[0..32]>`).
+- Respuestas del contrato: `200` (consumo atómico y replay idempotente, persistido en Redis ante reinicios), `400` (cabecera/cuerpo inválido), `401`/`403` (autenticación/rol), `404` (token inexistente), `409` (ya usado o reemplazado) y `422` (expirado, viaje distinto o `Idempotency-Key` reutilizada con distinto cuerpo).
+
+#### Migraciones Prisma en Docker
+
+El arranque del contenedor backend ([Dockerfile](Dockerfile)) ejecuta exclusivamente migraciones versionadas de forma no destructiva antes de iniciar NestJS:
+
+```sh
+npx --no-install prisma migrate deploy --schema=apps/backend/prisma/schema.prisma
+```
+
+Si una migración falla, el arranque se detiene inmediatamente sin levantar el servidor y sin ejecutar `prisma db push --accept-data-loss` ni `prisma migrate resolve`.
+
+#### Verificaciones realizadas y limitaciones pendientes
+
+- **Verificado en local y CI (consolidación TP3)**: suites unitarias de backend (JWT/JWKS, RBAC incl. `NOTIFICACIONES-BE`, concurrencia `ProcessedEvent`, multi-destinatario, mapper M6, reservas M9, comprobantes reales, reemplazo QR 409 en Redis, privacidad y enmascaramiento RNF-19, OpenTelemetry) y frontend (Backoffice de Operadores con Tailwind, Validador QR vectorial SVG y Simulador de Eventos), `prisma validate`, `lint`, `build`, pruebas de integración con Testcontainers, suite E2E desplegada con Docker (`e2e/verify-run.mjs`), build de imágenes Docker (`backend` + `frontend` para GHCR), CodeQL y pruebas unitarias de `scripts/k6` y `observability/`.
+- **Pendiente de coordinación externa para cierre de TP3**: campaña de carga `k6` (50/100/500/1000 VUs) contra Keycloak compartido (`grupo-10`), captura de trazas/métricas en Grafana Cloud, validación punta a punta con el Consorcio 2 (M1 Keycloak `AUTH_JWKS_URI`, M6 Grupo 12, M7 Grupo 11 y M9 Grupo 9) y proveedores reales para `PUSH`/`SMS`.

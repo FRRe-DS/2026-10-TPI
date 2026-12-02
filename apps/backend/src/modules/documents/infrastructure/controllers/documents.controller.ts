@@ -17,12 +17,12 @@ import {
   HttpStatus,
 } from '@nestjs/common';
 import {
+  ApiBearerAuth,
   ApiTags,
   ApiOperation,
   ApiResponse,
   ApiParam,
   ApiQuery,
-  ApiBearerAuth,
   ApiHeader,
 } from '@nestjs/swagger';
 import { DocumentsService } from '../../application/documents.service';
@@ -40,20 +40,31 @@ import {
   ReenviarComprobanteUnificadoDto,
 } from '../../application/dto/documents.dto';
 
+import { isEmail } from 'class-validator';
 import { GenerateReceiptPdfUseCase } from '../../application/use-cases/generate-receipt-pdf.use-case';
 import { RegisterReceiptUseCase } from '../../application/use-cases/register-receipt.use-case';
-import { ReceiptRecord } from '../../domain/ports/receipt.repository.port';
+import {
+  ReceiptMotivo,
+  ReceiptRecord,
+} from '../../domain/ports/receipt.repository.port';
+import {
+  isSyntheticEmail,
+  isValidIsoCurrency,
+  isValidReceiptAmount,
+} from '../../application/receipt-policy.util';
 import { RedisService } from '../../../../common/redis.service';
 import {
   assertResourceOwnership,
   checkIdempotency,
-  parseAndAuthorizeJwt,
+  hasIdentityRole,
   saveIdempotency,
 } from '../../../../common/contract-security.util';
 import { Response } from 'express';
 import * as crypto from 'crypto';
+import { AuthenticatedIdentity, CurrentUser, Roles } from '../../../../common/auth';
 
 @ApiTags('Documentos y QR')
+@ApiBearerAuth()
 @Controller()
 export class DocumentsController {
   private readonly idempotencyStore = new Map<string, { hash: string; response: any }>();
@@ -68,6 +79,7 @@ export class DocumentsController {
   // ─── QR (Rutas Originales G10) ─────────────────────────────────────────────
 
   @Post('documents/qr/generate')
+  @Roles('CLIENTE', 'SERVICIO', 'OPERADOR')
   @ApiOperation({ summary: 'Generar código QR temporal de un solo uso para inicio de viaje (RF-8.3)' })
   @ApiResponse({ status: 201, description: 'QR generado exitosamente con DataURL y token' })
   @ApiResponse({ status: 400, description: 'Datos de entrada inválidos' })
@@ -76,6 +88,7 @@ export class DocumentsController {
   }
 
   @Post('documents/qr/verify')
+  @Roles('SERVICIO', 'OPERADOR')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Validar y consumir el código QR (RF-8.3 / RF-6.4)' })
   @ApiResponse({ status: 200, description: 'Código QR verificado y consumido exitosamente' })
@@ -106,6 +119,7 @@ export class DocumentsController {
    * un comprobante registrado, devuelve el existente sin crear duplicados.
    */
   @Post('documents/receipts')
+  @Roles('SERVICIO', 'OPERADOR')
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({
     summary: 'Registrar comprobante de viaje (RF-8.4)',
@@ -150,6 +164,7 @@ export class DocumentsController {
    * Devuelve 404 si no existe comprobante para ese tripId o comprobanteId.
    */
   @Get('documents/receipts/:tripId/download')
+  @Roles('CLIENTE', 'OPERADOR', 'SERVICIO')
   @ApiOperation({
     summary: 'Descargar comprobante de viaje en PDF (RF-8.4)',
     description:
@@ -179,6 +194,7 @@ export class DocumentsController {
   // ─── Reenvío (RF-8.5 - Ruta Original G10) ──────────────────────────────────
 
   @Post('documents/receipts/resend')
+  @Roles('CLIENTE', 'OPERADOR')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Reenviar comprobante de viaje por email con PDF adjunto (RF-8.5)',
@@ -202,6 +218,7 @@ export class DocumentsController {
   // ─── Rutas Canónicas del Contrato Coordinado Definitivo (G10 + G7) ──────────
 
   @Post('viajes/:viajeId/qr')
+  @Roles('CLIENTE', 'SERVICIO')
   @HttpCode(HttpStatus.CREATED)
   @ApiBearerAuth()
   @ApiOperation({
@@ -224,9 +241,9 @@ export class DocumentsController {
     @Param('viajeId') viajeId: string,
     @Body() dto: GenerarQrViajeDto,
     @Headers('idempotency-key') idempotencyKey?: string,
-    @Headers('authorization') authHeader?: string,
+    @CurrentUser() jwtIdentity?: AuthenticatedIdentity,
   ) {
-    const jwtIdentity = parseAndAuthorizeJwt(authHeader, ['CLIENTE', 'SERVICIO']);
+
     const passengerId = dto.clienteId ?? dto.passengerId;
     if (!passengerId || !passengerId.trim()) {
       throw new BadRequestException('El campo clienteId (o passengerId) es obligatorio.');
@@ -261,7 +278,7 @@ export class DocumentsController {
     const base64Raw = result.qrDataUrl.replace(/^data:image\/png;base64,/, '');
 
     const response = {
-      qrId: crypto.randomUUID(),
+      qrId: result.qrId ?? crypto.randomUUID(),
       viajeId: result.tripId,
       tripId: result.tripId,
       estado: 'VIGENTE',
@@ -279,6 +296,7 @@ export class DocumentsController {
   }
 
   @Post('qr/validaciones')
+  @Roles('SERVICIO')
   @HttpCode(HttpStatus.OK)
   @ApiBearerAuth()
   @ApiOperation({
@@ -286,30 +304,34 @@ export class DocumentsController {
   })
   @ApiHeader({
     name: 'Idempotency-Key',
-    required: false,
-    description: 'Clave de idempotencia (1-255 caracteres)',
+    required: true,
+    description: 'Clave de idempotencia obligatoria (1-255 caracteres; admite la clave determinista de 72 de M6)',
   })
   @ApiResponse({ status: 200, description: 'QR válido y consumido' })
   @ApiResponse({ status: 400, description: 'Datos de entrada inválidos' })
-  @ApiResponse({ status: 401, description: 'No autenticado' })
-  @ApiResponse({ status: 403, description: 'Sin permiso para validar QR' })
+  @ApiResponse({ status: 401, description: 'No autenticado (token ausente, expirado o firma inválida)' })
+  @ApiResponse({ status: 403, description: 'Sin permiso (se requiere rol SERVICIO)' })
   @ApiResponse({ status: 404, description: 'El token no existe' })
   @ApiResponse({ status: 409, description: 'El QR ya fue usado o fue reemplazado' })
   @ApiResponse({ status: 422, description: 'El QR expiró o no corresponde al viajeId indicado' })
   async validarQrUnificado(
     @Body() dto: ValidarQrUnificadoDto,
     @Headers('idempotency-key') idempotencyKey?: string,
-    @Headers('authorization') authHeader?: string,
+    @CurrentUser() jwtIdentity?: AuthenticatedIdentity,
   ) {
-    parseAndAuthorizeJwt(authHeader, ['SERVICIO']);
-    const tripId = dto.viajeId ?? dto.tripId ?? '';
-    if (!dto.token?.trim() || !tripId.trim()) {
+    const token = typeof dto.token === 'string' ? dto.token.trim() : '';
+    const rawTripId = dto.viajeId ?? dto.tripId;
+    const tripId = typeof rawTripId === 'string' ? rawTripId.trim() : '';
+    if (!token || !tripId) {
       throw new BadRequestException('Los campos token y viajeId son obligatorios.');
+    }
+    if (token.length > 256) {
+      throw new BadRequestException('El campo token no puede superar los 256 caracteres.');
     }
 
     const hash = crypto
       .createHash('sha256')
-      .update(JSON.stringify({ token: dto.token, tripId }))
+      .update(JSON.stringify({ token, tripId }))
       .digest('hex');
 
     const cached = await checkIdempotency(
@@ -318,6 +340,7 @@ export class DocumentsController {
       'qr-val',
       idempotencyKey,
       hash,
+      { required: true },
     );
     if (cached) {
       return cached;
@@ -325,12 +348,12 @@ export class DocumentsController {
 
     try {
       const result = await this.documentsService.verifyQr({
-        token: dto.token,
+        token,
         tripId,
       });
 
       const response = {
-        qrId: crypto.randomUUID(),
+        qrId: result.qrId ?? crypto.randomUUID(),
         viajeId: result.tripId,
         tripId: result.tripId,
         usadoEn: result.verifiedAt,
@@ -380,6 +403,7 @@ export class DocumentsController {
   }
 
   @Get('comprobantes')
+  @Roles('CLIENTE', 'OPERADOR')
   @ApiOperation({
     summary: 'Listar comprobantes (RF-8.4 - Contrato Coordinado)',
   })
@@ -394,11 +418,11 @@ export class DocumentsController {
     @Query('clienteId') clienteId?: string,
     @Query('page') page?: string,
     @Query('size') size?: string,
-    @Headers('authorization') authHeader?: string,
+    @CurrentUser() jwtIdentity?: AuthenticatedIdentity,
   ) {
-    const jwtIdentity = parseAndAuthorizeJwt(authHeader, ['CLIENTE', 'OPERADOR']);
+
     const effectiveClienteId =
-      jwtIdentity.authenticated && jwtIdentity.rol === 'CLIENTE' && jwtIdentity.sub
+      jwtIdentity?.authenticated && !hasIdentityRole(jwtIdentity, 'OPERADOR') && hasIdentityRole(jwtIdentity, 'CLIENTE') && jwtIdentity.sub
         ? jwtIdentity.sub
         : clienteId;
 
@@ -425,41 +449,74 @@ export class DocumentsController {
   }
 
   @Post('comprobantes')
+  @Roles('SERVICIO', 'OPERADOR')
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({
     summary: 'Registrar metadatos de comprobante síncronamente (RF-8.4)',
   })
   @ApiResponse({ status: 201, description: 'Comprobante registrado o existente devuelto' })
   async registrarComprobanteUnificado(@Body() dto: RegistrarComprobanteUnificadoDto) {
-    const tripId = dto.viajeId ?? dto.tripId;
-    const passengerId = dto.clienteId ?? dto.passengerId;
+    const tripId = (dto.viajeId ?? dto.tripId)?.trim();
+    const passengerId = (dto.clienteId ?? dto.passengerId)?.trim();
     const amount = dto.importe?.monto ?? dto.amount;
-    const currency = dto.importe?.moneda ?? dto.currency ?? 'ARS';
-    const passengerEmail =
-      dto.clienteEmail ??
-      dto.passengerEmail ??
-      `${passengerId || 'pasajero'}@notificaciones.m8.local`;
+    const rawCurrency = dto.importe?.moneda ?? dto.currency;
+    const rawEmail = dto.clienteEmail ?? dto.passengerEmail;
     const driverName = dto.conductorNombre ?? dto.driverName;
 
-    if (!tripId || !passengerId || amount === undefined || amount <= 0) {
+    if (!tripId || !passengerId || !isValidReceiptAmount(amount)) {
       throw new BadRequestException(
-        'Los campos viajeId (o tripId), clienteId (o passengerId) e importe.monto (o amount > 0) son obligatorios.',
+        'Los campos viajeId (o tripId), clienteId (o passengerId) e importe.monto (número finito >= 0) son obligatorios.',
       );
+    }
+
+    if (!isValidIsoCurrency(rawCurrency)) {
+      throw new BadRequestException(
+        'La moneda (importe.moneda o currency) es obligatoria y debe cumplir formato ISO 4217 (ej. ARS, USD).',
+      );
+    }
+
+    let passengerEmail = '';
+    if (rawEmail !== undefined && rawEmail !== null && rawEmail.trim() !== '') {
+      const trimmedEmail = rawEmail.trim();
+      if (!isEmail(trimmedEmail) || isSyntheticEmail(trimmedEmail)) {
+        throw new BadRequestException(
+          'El email del cliente debe ser una dirección válida y no sintética.',
+        );
+      }
+      passengerEmail = trimmedEmail;
+    }
+
+    let motivo: ReceiptMotivo | undefined;
+    if (dto.motivo !== undefined) {
+      const normalizedMotivo = dto.motivo.trim().toUpperCase();
+      if (
+        normalizedMotivo !== 'FINALIZACION_VIAJE' &&
+        normalizedMotivo !== 'PAGO' &&
+        normalizedMotivo !== 'REINTEGRO'
+      ) {
+        throw new BadRequestException(
+          `Motivo de comprobante inválido: ${dto.motivo}. Valores permitidos: FINALIZACION_VIAJE, PAGO, REINTEGRO.`,
+        );
+      }
+      motivo = normalizedMotivo;
     }
 
     const record = await this.registerReceiptUseCase.execute({
       tripId,
+      ...(dto.pagoId?.trim() ? { paymentId: dto.pagoId.trim() } : {}),
       passengerId,
       passengerEmail,
       amount,
-      currency,
+      currency: rawCurrency.trim(),
       driverName,
+      ...(motivo ? { motivo } : {}),
     });
 
-    return this.toUnifiedComprobante(record, dto.pagoId, dto.motivo);
+    return this.toUnifiedComprobante(record, dto.pagoId, motivo);
   }
 
   @Get('comprobantes/:comprobanteId')
+  @Roles('CLIENTE', 'OPERADOR')
   @ApiOperation({
     summary: 'Consultar un comprobante (RF-8.4 - Contrato Coordinado)',
   })
@@ -471,9 +528,9 @@ export class DocumentsController {
   @ApiResponse({ status: 404, description: 'No encontrado' })
   async obtenerComprobante(
     @Param('comprobanteId') comprobanteId: string,
-    @Headers('authorization') authHeader?: string,
+    @CurrentUser() jwtIdentity?: AuthenticatedIdentity,
   ) {
-    const jwtIdentity = parseAndAuthorizeJwt(authHeader, ['CLIENTE', 'OPERADOR']);
+
     const found = await this.resolveReceipt(comprobanteId);
     if (!found) {
       throw new NotFoundException(`Comprobante "${comprobanteId}" no encontrado.`);
@@ -483,6 +540,7 @@ export class DocumentsController {
   }
 
   @Get('comprobantes/:comprobanteId/pdf')
+  @Roles('CLIENTE', 'OPERADOR')
   @ApiOperation({
     summary: 'Descargar el PDF del comprobante (RF-8.4 - Contrato Coordinado)',
   })
@@ -495,9 +553,9 @@ export class DocumentsController {
   async descargarComprobantePdf(
     @Param('comprobanteId') comprobanteId: string,
     @Res() res: Response,
-    @Headers('authorization') authHeader?: string,
+    @CurrentUser() jwtIdentity?: AuthenticatedIdentity,
   ) {
-    const jwtIdentity = parseAndAuthorizeJwt(authHeader, ['CLIENTE', 'OPERADOR']);
+
     const found = await this.resolveReceipt(comprobanteId);
     if (!found) {
       throw new NotFoundException(`Comprobante "${comprobanteId}" no encontrado.`);
@@ -507,6 +565,7 @@ export class DocumentsController {
   }
 
   @Post('comprobantes/:comprobanteId/reenvios')
+  @Roles('CLIENTE', 'OPERADOR')
   @HttpCode(HttpStatus.ACCEPTED)
   @ApiOperation({
     summary: 'Volver a enviar el comprobante (RF-8.5 - Contrato Coordinado)',
@@ -527,9 +586,9 @@ export class DocumentsController {
     @Param('comprobanteId') comprobanteId: string,
     @Body() dto: ReenviarComprobanteUnificadoDto,
     @Headers('idempotency-key') idempotencyKey?: string,
-    @Headers('authorization') authHeader?: string,
+    @CurrentUser() jwtIdentity?: AuthenticatedIdentity,
   ) {
-    const jwtIdentity = parseAndAuthorizeJwt(authHeader, ['CLIENTE', 'OPERADOR']);
+
 
     const found = await this.resolveReceipt(comprobanteId);
     if (!found) {
@@ -562,6 +621,18 @@ export class DocumentsController {
         type: '/errores/canal-no-soportado',
         title: 'Canal no soportado para el reenvío del comprobante',
         detail: `El comprobante PDF solo puede reenviarse por EMAIL (canal recibido: ${canal}).`,
+      });
+    }
+
+    if (
+      !found.passengerEmail ||
+      !isEmail(found.passengerEmail) ||
+      isSyntheticEmail(found.passengerEmail)
+    ) {
+      throw new UnprocessableEntityException({
+        type: '/errores/contacto-no-disponible',
+        title: 'No existe un email registrado para reenviar el comprobante',
+        detail: `El comprobante "${found.receiptCode}" no cuenta con una dirección de email válida del cliente.`,
       });
     }
 
@@ -620,6 +691,9 @@ export class DocumentsController {
     const pdfBytes = await this.generateReceiptPdfUseCase.execute({
       tripId: found.tripId,
       passengerEmail: found.passengerEmail,
+      ...(!found.passengerEmail && found.passengerId
+        ? { passengerId: found.passengerId }
+        : {}),
       amount: found.amount,
       currency: found.currency,
       driverName: found.driverName,
@@ -640,9 +714,11 @@ export class DocumentsController {
   private toUnifiedComprobante(
     record: ReceiptRecord,
     pagoId?: string,
-    motivo = 'FINALIZACION_VIAJE',
+    motivo?: string,
   ) {
     const issuedIso = record.issuedAt.toISOString();
+    const effectivePagoId = pagoId ?? record.paymentId;
+    const effectiveMotivo = motivo ?? record.motivo ?? 'FINALIZACION_VIAJE';
     return {
       comprobanteId: record.id,
       id: record.id,
@@ -650,15 +726,19 @@ export class DocumentsController {
       receiptCode: record.receiptCode,
       viajeId: record.tripId,
       tripId: record.tripId,
-      ...(pagoId ? { pagoId } : {}),
+      ...(effectivePagoId ? { pagoId: effectivePagoId } : {}),
       clienteId: record.passengerId,
       passengerId: record.passengerId,
-      clienteEmail: record.passengerEmail,
-      passengerEmail: record.passengerEmail,
+      ...(record.passengerEmail
+        ? {
+            clienteEmail: record.passengerEmail,
+            passengerEmail: record.passengerEmail,
+          }
+        : {}),
       ...(record.driverName
         ? { conductorNombre: record.driverName, driverName: record.driverName }
         : {}),
-      motivo,
+      motivo: effectiveMotivo,
       estado: 'GENERADO',
       importe: {
         monto: record.amount,

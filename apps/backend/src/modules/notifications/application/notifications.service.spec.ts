@@ -116,4 +116,36 @@ describe('NotificationsService', () => {
       lastError: 'SMTP no disponible',
     });
   });
+
+  it('no fabrica una dirección sintética en enviarUnificada cuando solo se informa destinatarioId sin email', async () => {
+    useCaseMock.execute.mockResolvedValue({
+      success: false,
+      id: 'notification-failed-1',
+      status: 'FAILED',
+    });
+
+    const result = await service.enviarUnificada({
+      destinatarioId: 'usr-uuid-sin-email',
+      rol: 'CLIENTE',
+      canal: NotificationChannelDto.EMAIL,
+      asunto: 'Aviso manual',
+      mensaje: 'Sin correo registrado.',
+    });
+
+    expect(useCaseMock.execute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        channel: NotificationChannelDto.EMAIL,
+        recipient: 'usr-uuid-sin-email',
+      }),
+      undefined,
+      false,
+      false,
+    );
+    expect(useCaseMock.execute.mock.calls[0][0].recipient).not.toContain(
+      '@notificaciones.m8.local',
+    );
+    expect(result.estado).toBe('FALLIDA');
+    expect(result.status).toBe('FAILED');
+    expect(result.success).toBe(false);
+  });
 });

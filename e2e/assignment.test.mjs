@@ -81,9 +81,14 @@ test("two identical trip assignments are acknowledged and produce one tracked em
   assert.equal((await queue(retryQueue)).messages, 0, "unexpected delivery retry");
   assert.equal((await queue(failedQueue)).messages, 0, "unexpected failed delivery");
 
+  const { access_token: serviceToken } = await json(`${backend}/auth/dev/token`, {
+    body: { role: "SERVICIO", sub: "e2e-assignment-runner" },
+  });
+  const authHeaders = { authorization: `Bearer ${serviceToken}` };
+
   const trackingUrl = `${backend}/notificaciones?referenciaId=${tripId}`;
   const notification = await eventually("one sent notification tracked by M8", async () => {
-    const page = await json(trackingUrl);
+    const page = await json(trackingUrl, { headers: authHeaders });
     assert.equal(page.totalElementos, 1, "notification count for this trip");
     const [item] = page.items;
     assert.equal(item.estado, "ENVIADA");
@@ -95,9 +100,12 @@ test("two identical trip assignments are acknowledged and produce one tracked em
   assert.equal(notification.eventoId, eventId);
   assert.equal(notification.referencia?.id, tripId);
   assert.equal(notification.destinatarioId, recipient);
+  assert.equal(notification.recipient, recipient);
   assert.equal(notification.canal, "EMAIL");
   assert.equal(notification.asunto, `Conductor asignado al viaje: ${tripId}`);
-  const attempts = await json(`${backend}/notificaciones/${notification.notificacionId}/intentos`);
+  const attempts = await json(`${backend}/notificaciones/${notification.notificacionId}/intentos`, {
+    headers: authHeaders,
+  });
   assert.equal(attempts.totalElementos, 1);
   assert.equal(attempts.items[0].numero, 1);
   assert.equal(attempts.items[0].canal, "EMAIL");
@@ -116,5 +124,9 @@ test("two identical trip assignments are acknowledged and produce one tracked em
   assert.equal(mail[0].Subject, notification.asunto);
   await delay(3_000);
   assert.equal((await readMail()).length, 1, "delayed duplicate SMTP email");
-  assert.equal((await json(trackingUrl)).totalElementos, 1, "delayed duplicate tracked notification");
+  assert.equal(
+    (await json(trackingUrl, { headers: authHeaders })).totalElementos,
+    1,
+    "delayed duplicate tracked notification",
+  );
 });

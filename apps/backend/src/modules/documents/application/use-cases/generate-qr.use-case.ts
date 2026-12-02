@@ -13,6 +13,8 @@ import * as QRCode from 'qrcode';
 import * as crypto from 'crypto';
 
 export interface GenerateQrResult {
+  /** Identificador persistido del QR (`qrId` del contrato). */
+  qrId: string;
   token: string;
   tripId: string;
   qrDataUrl: string;
@@ -87,6 +89,7 @@ export class GenerateQrUseCase {
     stage('persistence');
     // 2. Persistir nuevo token y marcar atómicamente tokens activos previos como reemplazados
     let replacedTokens: QrTokenRecord[] = [];
+    let qrId: string | undefined;
     if (typeof this.qrTokenRepo.saveAndReplacePrevious === 'function') {
       const saved = await this.qrTokenRepo.saveAndReplacePrevious({
         token,
@@ -96,14 +99,16 @@ export class GenerateQrUseCase {
         isUsed: false,
       });
       replacedTokens = saved.replacedTokens;
+      qrId = saved.record?.id;
     } else {
-      await this.qrTokenRepo.save({
+      const saved = await this.qrTokenRepo.save({
         token,
         tripId: dto.tripId,
         passengerId: dto.passengerId,
         expiresAt,
         isUsed: false,
       });
+      qrId = saved?.id;
     }
 
     stage('cache');
@@ -113,6 +118,7 @@ export class GenerateQrUseCase {
     this.logger.log('QR generado');
 
     return {
+      qrId: qrId ?? crypto.randomUUID(),
       token,
       tripId: dto.tripId,
       qrDataUrl,

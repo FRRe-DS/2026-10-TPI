@@ -109,10 +109,17 @@ Los comandos suponen puertos locales por defecto y un despliegue de demo recién
 
 ### QR y HTTP
 
+En desarrollo local con el proveedor efímero habilitado (`AUTH_DEV_TOKEN_PROVIDER_ENABLED=true`, predeterminado en `docker-compose.yml`), obtené primero un token JWT RS256 de servicio (si estás usando Keycloak externo, reemplazá `token_demo` por tu access token de Keycloak):
+
 ```sh
+token_demo=$(curl -fsS -X POST http://127.0.0.1:3000/api/v1/auth/dev/token \
+  -H 'Content-Type: application/json' \
+  --data '{"role":"SERVICIO","sub":"otel-demo"}' \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
 trace_qr=$(python3 -c 'import secrets; print(secrets.token_hex(16))')
 printf 'Trace ID QR: %s\n' "$trace_qr"
 curl -fsS --max-time 10 -o /dev/null -w 'HTTP %{http_code}\n' \
+  -H "Authorization: Bearer $token_demo" \
   -H 'Content-Type: application/json' -H 'X-Request-Id: demo-qr' \
   -H "traceparent: 00-$trace_qr-1234567890abcdef-01" \
   --data "{\"tripId\":\"demo-$trace_qr\",\"passengerId\":\"pasajero-demo\",\"ttlSeconds\":60}" \
@@ -120,12 +127,13 @@ curl -fsS --max-time 10 -o /dev/null -w 'HTTP %{http_code}\n' \
 # El cuerpo (token y QR) no se imprime; se espera HTTP 201.
 ```
 
-Buscá la solicitud HTTP y su span hijo `m8.qr.generate`. Repetí con un Trace ID nuevo después del primer ciclo de exportación para observar el incremento. Para generar un 4xx sin sumar al denominador QR, enviá `{}` al mismo endpoint y confirmá el 400. El panel 5xx es independiente; no hace falta provocar un 5xx para comprobar que queda en cero con tráfico sano.
+Buscá la solicitud HTTP y su span hijo `m8.qr.generate`. Repetí con un Trace ID nuevo después del primer ciclo de exportación para observar el incremento. Para generar un 4xx sin sumar al denominador QR, enviá `{}` al mismo endpoint (con `-H "Authorization: Bearer $token_demo"`) y confirmá el 400. El panel 5xx es independiente; no hace falta provocar un 5xx para comprobar que queda en cero con tráfico sano.
 
 Para comprobar la tasa de envíos **directos** (se espera HTTP 201 y correo visible en Mailpit):
 
 ```sh
 curl -fsS --max-time 10 -o /dev/null -w 'HTTP %{http_code}\n' \
+  -H "Authorization: Bearer $token_demo" \
   -H 'Content-Type: application/json' \
   --data '{"channel":"EMAIL","recipient":"demo@example.invalid","subject":"Prueba local M8","content":"Mensaje sintético"}' \
   http://127.0.0.1:3000/api/v1/notifications/send

@@ -17,6 +17,8 @@ import { RedisService } from '../../../../common/redis.service';
 import { maskQrToken } from '../../../../common/privacy-masking.util';
 
 export interface VerifyQrResult {
+  /** Identificador persistido del QR (`qrId` del contrato). */
+  qrId?: string;
   valid: boolean;
   tripId: string;
   token: string;
@@ -139,6 +141,7 @@ export class VerifyQrUseCase {
     this.logger.log(`QR verificado y consumido exitosamente (token=${maskQrToken(token)})`);
 
     return {
+      qrId: tokenRecord?.id,
       valid: true,
       tripId,
       token,

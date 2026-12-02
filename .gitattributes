@@ -1,0 +1,3 @@
+# Scripts que corren dentro de contenedores Linux: siempre con fin de línea LF,
+# aunque el repo se clone en Windows (core.autocrlf=true los pasaría a CRLF y bash fallaría).
+*.sh text eol=lf

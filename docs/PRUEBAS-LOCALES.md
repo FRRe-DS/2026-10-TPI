@@ -5,7 +5,7 @@ Guía para verificar, en una sola máquina, que M8 funciona de punta a punta. Si
 ## 1. Requisitos
 
 - Docker y Docker Compose.
-- Node.js 20 o superior (sólo para los tests y el smoke test).
+- Node.js 22 o superior (sólo para los tests y el smoke test).
 - Puertos libres: `3000`, `3001`, `5173`, `5432` (o el que definas en `POSTGRES_PORT`), `6379`, `5672`, `15672`, `1025`, `8025`.
 
 > Si ya tenés un PostgreSQL local en `5432`, levantá el stack con `POSTGRES_PORT=5433`. El backend en contenedor no se ve afectado, porque se conecta a Postgres por la red interna de Docker.
@@ -93,7 +93,7 @@ Todos los endpoints se pueden ejecutar desde Swagger (http://localhost:3000/api/
 Para la entrega final, M8 se levanta junto con el M6 real del Grupo 12, con un Keycloak y un RabbitMQ compartidos y tokens reales:
 
 ```bash
-integracion/m6-grupo12/levantar.sh     # clona M6, construye y levanta todo
+node integracion/m6-grupo12/levantar.mjs   # clona M6, construye y levanta todo
 node integracion/m6-grupo12/demo.mjs   # viaje completo: llegada, QR, inicio, fin y correos
 ```
 

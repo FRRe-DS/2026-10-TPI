@@ -118,7 +118,7 @@ contenido textual del PDF no se inspecciona (su fecha/zona horaria está cubiert
 
 ### Requisitos
 * Docker Desktop (o Docker Engine) **en ejecución**: `docker info` debe responder sin errores.
-* Node.js 20 o superior (el proyecto usa Node 20 en CI y en el `Dockerfile`).
+* Node.js 22 o superior (el proyecto usa Node 22 en CI y en los `Dockerfile`).
 * Acceso a Docker Hub la primera vez (descarga `postgres:16-alpine` y la imagen `testcontainers/ryuk`).
 * No hace falta `.env`, Supabase, SMTP, Redis ni RabbitMQ.
 

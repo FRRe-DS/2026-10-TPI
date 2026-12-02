@@ -12,6 +12,11 @@ import {
 import { GenerateQrUseCase } from './use-cases/generate-qr.use-case';
 import { VerifyQrUseCase } from './use-cases/verify-qr.use-case';
 import { ResendReceiptUseCase } from './use-cases/resend-receipt.use-case';
+import {
+  maskEmail,
+  maskQrToken,
+  maskSensitiveText,
+} from '../../../common/privacy-masking.util';
 
 /**
  * Servicio de aplicación para Documentos y QR (Módulo 8)
@@ -36,11 +41,19 @@ export class DocumentsService {
   // ─── QR (RF-8.3 / RF-6.4) ───────────────────────────────────────────────────
 
   async generateQr(dto: GenerateQrDto) {
-    return this.generateQrUseCase.execute(dto);
+    const result = await this.generateQrUseCase.execute(dto);
+    this.logger.log(
+      `QR generado vía DocumentsService (tripId=${maskSensitiveText(dto.tripId)}, token=${maskQrToken(result.token)})`,
+    );
+    return result;
   }
 
   async verifyQr(dto: VerifyQrDto) {
-    return this.verifyQrUseCase.execute(dto);
+    const result = await this.verifyQrUseCase.execute(dto);
+    this.logger.log(
+      `QR verificado vía DocumentsService (tripId=${maskSensitiveText(dto.tripId)}, token=${maskQrToken(dto.token)})`,
+    );
+    return result;
   }
 
   // ─── Comprobantes (RF-8.4) ──────────────────────────────────────────────────
@@ -83,6 +96,9 @@ export class DocumentsService {
 
   // ─── Reenvío (RF-8.5) ───────────────────────────────────────────────────────
   async resendReceipt(dto: ResendReceiptDto) {
+    this.logger.log(
+      `Solicitando reenvío de comprobante (tripId=${maskSensitiveText(dto.tripId)}, email=${maskEmail(dto.email)})`,
+    );
     return this.resendReceiptUseCase.execute(dto);
   }
 }

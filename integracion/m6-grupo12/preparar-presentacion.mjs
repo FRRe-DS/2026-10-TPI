@@ -7,7 +7,7 @@
  *
  *   node integracion/m6-grupo12/preparar-presentacion.mjs
  *
- * Correrlo una vez, después de levantar.sh y antes de presentar. Guarda los IDs
+ * Correrlo una vez, después de levantar.mjs y antes de presentar. Guarda los IDs
  * generados en integracion/m6-grupo12/.presentacion.json (ignorado por git).
  *
  * Qué deja listo:

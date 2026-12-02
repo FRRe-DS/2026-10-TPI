@@ -50,14 +50,12 @@ Cada submódulo dentro de `apps/backend/src/modules/` respeta estrictamente el p
 
 ---
 
-## 3. Persistencia y Flexibilidad en la Nube (RNF-04, RNF-05, Supabase)
+## 3. Persistencia (RNF-04, RNF-05)
 
 - **Propiedad de los Datos (RNF-05)**: M8 posee sus propias tablas en PostgreSQL y no realiza lecturas ni escrituras directas sobre bases de datos de otros módulos. Todas las integraciones con M5, M6, M7 y M9 se realizan mediante APIs REST o eventos de dominio.
-- **Persistencia Agnóstica**: Se utiliza **Prisma ORM**. Esto permite operar de forma indistinta sobre:
-  - Un contenedor **PostgreSQL 16 Alpine local** administrado con Docker Compose para desarrollo offline.
-  - Una instancia gestionada de **Supabase Cloud** (mediante Transaction Pooler en el puerto `6543` o Session Pooler/Direct en el `5432`) para despliegue en la nube y trabajo distribuido sin levantar Docker.
+- **Persistencia**: **Prisma ORM** sobre **PostgreSQL 16** (contenedor `postgres:16-alpine` de Docker Compose). Es la base que usan el entorno local, el entorno integrado con M6, la suite E2E y los tests de integración (Testcontainers). El esquema se versiona con migraciones SQL (ver sección 6).
 - **Estado Efímero, Idempotencia y TTL (RF-8.3, RNF-08, RNF-09, RNF-11)**: Los códigos QR temporales se persisten en PostgreSQL (`QrVerificationToken`) y se cachean en **Redis** con TTL. Al validarse vía `POST /api/v1/qr/validaciones` (que exige `Idempotency-Key` de 1 a 255 caracteres, compatible con la clave determinista de 72 caracteres de M6), el consumo se realiza de forma atómica (`UPDATE ... WHERE token = $1 AND isUsed = false` + `GETDEL`) y la respuesta idempotente se persiste en Redis para sobrevivir reinicios.
-- **Consumo Asíncrono Desacoplado (RF-8.8, RNF-10)**: M8 consume eventos de RabbitMQ emitidos por M5, M6 (`m6.events` configurable vía `RABBITMQ_M6_EXCHANGE`, `RABBITMQ_M6_EXCHANGE_TYPE` y `RABBITMQ_M6_ROUTING_KEYS`), M7 y M9 (`urban_mobility_events`) sin bloquear el flujo transaccional principal. `TripCreated` de M6 se reconoce con ACK sin generar notificaciones (`VIAJE_ASIGNADO` corresponde a M5) y `TripCompleted` sin importe no emite comprobantes financieros ficticios.
+- **Consumo Asíncrono Desacoplado (RF-8.8, RNF-10)**: M6 publica sus eventos nativos en el exchange `m6.events` (configurable vía `RABBITMQ_M6_EXCHANGE`, `RABBITMQ_M6_EXCHANGE_TYPE` y `RABBITMQ_M6_ROUTING_KEYS`) y M8 los consume sin bloquear a M6. M5, M7 y M9 informan sus hitos por HTTP (`POST /api/v1/eventos`, responde `202`), como fija el contrato; M8 además escucha el exchange `urban_mobility_events` para cuando esos módulos incorporen la mensajería (el contrato prevé que los mismos eventos viajen por la cola). `TripCreated` de M6 se reconoce con ACK sin generar notificaciones (`VIAJE_ASIGNADO` corresponde a M5) y `TripCompleted` sin importe no emite comprobantes financieros ficticios.
 
 ---
 
@@ -104,14 +102,14 @@ npm run prisma:generate
 
 ## 5. Empaquetado OCI y Dockerfile Multi-Stage (RNF-04)
 
-Cumpliendo con **RNF-04**, el microservicio M8 Backend se empaqueta en una imagen de contenedor OCI reproducible, basada en `node:20-alpine`, utilizando una estrategia multi-etapa (`multi-stage build`):
+Cumpliendo con **RNF-04**, el microservicio M8 Backend se empaqueta en una imagen de contenedor OCI reproducible, basada en `node:22-alpine`, utilizando una estrategia multi-etapa (`multi-stage build`):
 
 1. **Etapa `builder`**:
    - Instala dependencias con `npm ci`.
    - Genera el cliente tipado de Prisma (`prisma generate`).
    - Compila el paquete interno `@g10-m8/contracts` y el microservicio `@g10-m8/backend` (`nest build`).
 2. **Etapa `runner`**:
-   - Parte de una imagen limpia y minimalista `node:20-alpine`.
+   - Parte de una imagen limpia y minimalista `node:22-alpine`.
    - Copia únicamente los artefactos compilados (`dist/`), `node_modules` y esquemas de Prisma.
    - Configura el usuario seguro sin privilegios `USER node`.
    - Expone el puerto `3000`, define un `HEALTHCHECK` activo contra `/api/v1/health` y aplica únicamente migraciones versionadas al arrancar (`npx --no-install prisma migrate deploy --schema=apps/backend/prisma/schema.prisma`) antes de iniciar Node.js (deteniendo el arranque si alguna migración falla).
@@ -128,9 +126,9 @@ docker run -p 3000:3000 --env-file apps/backend/.env g10-m8-backend:latest
 
 ---
 
-## 6. Esquema de Datos, Migraciones y Supabase Cloud (RNF-05)
+## 6. Esquema de Datos y Migraciones (RNF-05)
 
-El microservicio es el propietario exclusivo (**RNF-05**) de las siguientes 6 entidades de dominio:
+El microservicio es el propietario exclusivo (**RNF-05**) de las siguientes 7 entidades de dominio:
 
 1. **`NotificationLog`**: Bitácora auditable de cada entrega por destinatario (`@@unique([eventId, recipientUserId])`), estado (`PENDING`, `SENT`, `FAILED`), canal (`EMAIL` como único proveedor activo; `PUSH`/`SMS` y destinatarios sin contacto se registran como `FAILED` sin correos sintéticos) y reintentos.
 2. **`ProcessedEvent`**: Registro persistente de idempotencia del evento completo (`eventId` + `payloadHash` canónico) compartido entre REST (`POST /api/v1/eventos`) y RabbitMQ.
@@ -138,6 +136,7 @@ El microservicio es el propietario exclusivo (**RNF-05**) de las siguientes 6 en
 4. **`QrVerificationToken`**: Token criptográfico para validación de acceso al viaje con control de expiración (`expiresAt`) y consumo atómico único (`isUsed`).
 5. **`SupportTicket`**: Incidencias y reclamos de pasajeros y conductores con código `TCK-2026-XXXXXX`, categorización, prioridad y máquina de estados (`OPEN`, `IN_PROGRESS`, `RESOLVED`, `CLOSED`).
 6. **`TicketMessage`**: Mensajes cronológicos y auditoría asociados a cada ticket de soporte.
+7. **`UserContact`**: Agenda de contactos propia de M8. Guarda el email que informó un evento (por ejemplo, M5) o el claim `email` del token del propio CLIENTE/CONDUCTOR. Con ella M8 completa los destinatarios que llegan solo con `usuarioId` y `rol` (M6, M7) sin consultar a otros módulos.
 
 ### Trazabilidad de Esquema y Migraciones SQL
 
@@ -145,6 +144,9 @@ La estructura de la base de datos se mantiene versionada formalmente en:
 - `apps/backend/prisma/schema.prisma`: Definición declarativa de modelos y relaciones.
 - `apps/backend/prisma/migrations/20261022000000_init/migration.sql`: Migración DDL inicial para PostgreSQL.
 - `apps/backend/prisma/migrations/20261130000000_multi_recipient_notifications/migration.sql`: Soporte multi-destinatario en `NotificationLog` y creación de `ProcessedEvent`.
+- `apps/backend/prisma/migrations/20261201000000_add_qr_replaced_at/migration.sql`: `replacedAt` en `QrVerificationToken` (QR reemplazado → `409`).
+- `apps/backend/prisma/migrations/20261202000000_add_user_contacts/migration.sql`: Tabla `UserContact` (agenda de contactos).
+- `apps/backend/prisma/migrations/20261203000000_add_notification_event_type/migration.sql`: `eventType` en `NotificationLog` (filtro `tipoEvento` de `GET /notificaciones`).
 - `apps/backend/prisma/migrations/migration_lock.toml`: Bloqueo de proveedor (`postgresql`).
 
 Para desplegar y aplicar migraciones de forma controlada (sin `prisma db push --accept-data-loss`):

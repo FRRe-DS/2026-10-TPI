@@ -3,7 +3,7 @@
 # Permite levantar el Backoffice React/Vite sin instalar dependencias en el host
 # ========================================================
 
-FROM node:20-alpine
+FROM node:22-alpine
 
 WORKDIR /app
 

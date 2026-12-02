@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { isEmail } from 'class-validator';
 import { ContactDirectoryService } from './contact-directory.service';
+import { TIPOS_EVENTO, isTipoEvento } from '../domain/event-types';
 import {
   EnviarNotificacionUnificadaDto,
   NotificationChannelDto,
@@ -22,6 +23,10 @@ import {
   NotificationStatus,
   UpdateNotificationLog,
 } from '../domain/ports/notification-log.repository.port';
+import {
+  maskEmail,
+  maskSensitiveText,
+} from '../../../common/privacy-masking.util';
 
 const STATUS_FROM_SPANISH: Record<string, NotificationStatus> = {
   PENDIENTE: 'PENDING',
@@ -163,9 +168,18 @@ export class NotificationsService {
     deferRetriesToQueue = false,
     manualRetry = false,
   ): Promise<NotificationSendResult> {
+    const maskedRecipient =
+      dto.channel === NotificationChannelDto.EMAIL
+        ? maskEmail(dto.recipient)
+        : maskSensitiveText(dto.recipient);
+
     if (dto.failureReason) {
       this.logger.warn(
-        `Registrando notificación [${dto.channel}] sin medio de entrega disponible.`,
+        `Registrando notificación [${dto.channel}] a ${maskedRecipient} sin medio de entrega disponible (${maskSensitiveText(dto.failureReason)}).`,
+      );
+    } else {
+      this.logger.log(
+        `Despachando notificación [${dto.channel}] a ${maskedRecipient} (asunto="${maskSensitiveText(dto.subject)}")`,
       );
     }
     if (manualRetry) {
@@ -325,11 +339,56 @@ export class NotificationsService {
     status?: string;
     canal?: string;
     referenciaId?: string;
+    tipoEvento?: string;
     page?: number;
     size?: number;
   }) {
     const page = Math.max(0, Number(params.page ?? 0) || 0);
     const size = Math.min(100, Math.max(1, Number(params.size ?? 20) || 20));
+
+    let eventType: string | undefined;
+    if (params.tipoEvento !== undefined && params.tipoEvento !== '') {
+      const normalized = params.tipoEvento.trim().toUpperCase();
+      if (!isTipoEvento(normalized)) {
+        throw new BadRequestException(
+          `tipoEvento inválido: ${params.tipoEvento}. Valores admitidos: ${TIPOS_EVENTO.join(', ')}.`,
+        );
+      }
+      eventType = normalized;
+    }
+
+    // Filtros y paginación en la base: el total es el real, no un recorte en memoria.
+    if (this.notificationLogRepository.findPage) {
+      let status: NotificationStatus | undefined;
+      if (params.status) {
+        const normalized = STATUS_FROM_SPANISH[params.status.toUpperCase()] ?? params.status;
+        if (!isNotificationStatus(normalized)) {
+          throw new BadRequestException(`Estado de notificación inválido: ${params.status}`);
+        }
+        status = normalized;
+      }
+      const { items, total } = await this.notificationLogRepository.findPage(
+        {
+          recipient: params.recipient,
+          status,
+          channel: params.canal?.toUpperCase(),
+          referenceId: params.referenciaId,
+          eventType,
+        },
+        page,
+        size,
+      );
+      const mappedPage = items.map((log) => this.toUnifiedNotification(log));
+      return {
+        page,
+        size,
+        totalElementos: total,
+        totalPaginas: Math.max(1, Math.ceil(total / size)),
+        items: mappedPage,
+        elementos: mappedPage,
+      };
+    }
+
     let logs = await this.getLogs(params.recipient, params.status);
 
     if (params.canal) {
@@ -338,6 +397,9 @@ export class NotificationsService {
     }
     if (params.referenciaId) {
       logs = logs.filter((log) => log.referenceId === params.referenciaId);
+    }
+    if (eventType) {
+      logs = logs.filter((log) => log.eventType === eventType);
     }
 
     const totalElementos = logs.length;
@@ -421,11 +483,16 @@ export class NotificationsService {
         content: log.content,
         referenceId: log.referenceId,
         referenceType: log.referenceType,
+        ...(log.eventType ? { eventType: log.eventType } : {}),
       },
       log.eventId ?? undefined,
       true,
       false,
       true,
+    );
+
+    this.logger.log(
+      `Reintento manual de notificación ${notificacionId} [${channel}] hacia ${channel === NotificationChannelDto.EMAIL ? maskEmail(recipient) : maskSensitiveText(recipient)} -> ${result.status}`,
     );
 
     return this.toUnifiedNotification({
@@ -465,6 +532,7 @@ export class NotificationsService {
       notificacionId: log.id,
       id: log.id,
       ...(log.eventId ? { eventoId: log.eventId } : {}),
+      ...(log.eventType ? { tipoEvento: log.eventType } : {}),
       destinatarioId: log.recipientUserId ?? log.recipient,
       recipient: log.recipient,
       canal: log.channel,

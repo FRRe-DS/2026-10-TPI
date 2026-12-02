@@ -4,7 +4,7 @@
 # ========================================================
 
 # Stage 1: Build & Dependencies
-FROM node:20-alpine AS builder
+FROM node:22-alpine AS builder
 
 # OpenSSL es necesario para que Prisma detecte la versión correcta de su motor
 RUN apk add --no-cache openssl
@@ -32,7 +32,7 @@ RUN npm run build --workspace=@g10-m8/contracts && \
     npm run build --workspace=@g10-m8/backend
 
 # Stage 2: Production Runtime
-FROM node:20-alpine AS runner
+FROM node:22-alpine AS runner
 
 # OpenSSL es necesario para que Prisma cargue su motor en tiempo de ejecución
 RUN apk add --no-cache openssl

@@ -285,4 +285,38 @@ describe('SupportService (RF-8.7)', () => {
       expect(repository.getHistory).toHaveBeenCalledWith('ticket-uuid-1');
     });
   });
+
+  describe('auditoría de logs (RNF-19)', () => {
+    it('debe enmascarar correos, montos, DNI y direcciones en los logs de SupportService', async () => {
+      const { Logger } = await import('@nestjs/common');
+      const logSpy = jest.spyOn(Logger.prototype, 'log').mockImplementation();
+
+      try {
+        await service.create({
+          referenceId: 'trip-9082 (DNI 42123456, usuario@correo.com)',
+          referenceType: TicketReferenceTypeDto.TRIP,
+          subject: 'Problema con el cobro',
+          description: 'Descripción del reclamo en viaje.',
+          createdBy: 'usr-pass-456',
+        });
+
+        repository.findByIdOrNumber.mockResolvedValue(buildTicket('RESOLVED'));
+        await service.reopenResolvedTicket(
+          'ticket-uuid-1',
+          'Reintegro pendiente de ARS 3200.00 para Av. Siempre Viva 742 (contacto: cliente@correo.com)',
+        );
+
+        const logs = logSpy.mock.calls.map((c) => String(c[0])).join(' | ');
+        expect(logs).not.toContain('usuario@correo.com');
+        expect(logs).not.toContain('cliente@correo.com');
+        expect(logs).not.toContain('42123456');
+        expect(logs).not.toContain('3200.00');
+        expect(logs).not.toContain('Siempre Viva 742');
+        expect(logs).toContain('[MONTO-ENMASCARADO]');
+        expect(logs).toContain('[DIRECCION-ENMASCARADA]');
+      } finally {
+        logSpy.mockRestore();
+      }
+    });
+  });
 });

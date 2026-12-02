@@ -215,4 +215,43 @@ describe('NotificationsService', () => {
       true,
     );
   });
+
+  it('debe enmascarar correo y datos sensibles en los logs de NotificationsService (RNF-19)', async () => {
+    const { Logger } = await import('@nestjs/common');
+    const logSpy = jest.spyOn(Logger.prototype, 'log').mockImplementation();
+    const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+
+    try {
+      await service.send({
+        channel: NotificationChannelDto.EMAIL,
+        recipient: 'usuario.privado@correo.com',
+        subject: 'Pago de ARS 4500.50 con DNI 42123456',
+        content: 'Detalle',
+      });
+
+      await service.send({
+        channel: NotificationChannelDto.EMAIL,
+        recipient: 'fallo@correo.com',
+        subject: 'Aviso',
+        content: 'Aviso',
+        failureReason: 'Sin correo para Calle Falsa 123 y ARS 900.00',
+      });
+
+      const allLogs = [
+        ...logSpy.mock.calls.map((c) => String(c[0])),
+        ...warnSpy.mock.calls.map((c) => String(c[0])),
+      ].join(' | ');
+
+      expect(allLogs).not.toContain('usuario.privado@correo.com');
+      expect(allLogs).not.toContain('fallo@correo.com');
+      expect(allLogs).not.toContain('4500.50');
+      expect(allLogs).not.toContain('42123456');
+      expect(allLogs).not.toContain('Calle Falsa 123');
+      expect(allLogs).toContain('u***o@correo.com');
+      expect(allLogs).toContain('[MONTO-ENMASCARADO]');
+    } finally {
+      logSpy.mockRestore();
+      warnSpy.mockRestore();
+    }
+  });
 });

@@ -274,6 +274,65 @@ describe('DocumentsController (RF-8.3, RF-8.4, RF-8.5)', () => {
       });
     });
 
+    describe('QR de un viaje ajeno (participantes conocidos por M8)', () => {
+      const cliente = (sub: string) => ({
+        authenticated: true as const,
+        sub,
+        rol: 'CLIENTE',
+        roles: ['CLIENTE'],
+      });
+      const controllerWith = (relation: string) =>
+        new DocumentsController(
+          documentsService as any,
+          generatePdfUseCase as any,
+          registerReceiptUseCase as any,
+          undefined,
+          undefined,
+          { relation: jest.fn().mockResolvedValue(relation) } as any,
+        );
+
+      it('403 si M8 sabe que el viaje es de otros usuarios', async () => {
+        await expect(
+          controllerWith('AJENO').generarQrViaje(
+            'trip-ajeno',
+            { clienteId: 'cli-intruso' },
+            undefined,
+            cliente('cli-intruso'),
+          ),
+        ).rejects.toThrow(ForbiddenException);
+      });
+
+      it('genera el QR si el cliente participa del viaje', async () => {
+        const result = await controllerWith('PARTICIPA').generarQrViaje(
+          'trip-propio',
+          { clienteId: 'cli-1' },
+          undefined,
+          cliente('cli-1'),
+        );
+        expect(result.estado).toBe('VIGENTE');
+      });
+
+      it('genera el QR si M8 todavía no conoce el viaje (regla del contrato)', async () => {
+        const result = await controllerWith('DESCONOCIDO').generarQrViaje(
+          'trip-nuevo',
+          { clienteId: 'cli-1' },
+          undefined,
+          cliente('cli-1'),
+        );
+        expect(result.estado).toBe('VIGENTE');
+      });
+
+      it('un SERVICIO puede generar el QR de cualquier viaje', async () => {
+        const result = await controllerWith('AJENO').generarQrViaje(
+          'trip-x',
+          { clienteId: 'cli-1' },
+          undefined,
+          { authenticated: true as const, sub: 'grupo-12', rol: 'SERVICIO', roles: ['SERVICIO'] },
+        );
+        expect(result.estado).toBe('VIGENTE');
+      });
+    });
+
     it('POST /qr/validaciones (validarQrUnificado) debe validar el QR y mapear 409 si ya fue usado y 422 si expiró o no coincide el viaje', async () => {
       const result = await controller.validarQrUnificado(
         { token: 'qr_trip-1_abc', viajeId: 'trip-1' },

@@ -15,6 +15,7 @@ import {
   ProblemDetailsFilter,
   resolveRequestId,
 } from '../../common/problem-details.filter';
+import { createAllowedMethodsResolver, expressRouteStack } from '../../common/http/allowed-methods';
 import { HealthController } from '../../modules/health/health.controller';
 import { NotificationSenderPort } from '../../modules/notifications/domain/ports/notification-sender.port';
 import { TripCompletedConsumer } from '../../modules/notifications/infrastructure/messaging/trip-completed.consumer';
@@ -133,7 +134,13 @@ export async function createIntegrationApp(): Promise<IntegrationApp> {
     app.useGlobalPipes(
       new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }),
     );
-    app.useGlobalFilters(new ProblemDetailsFilter());
+    app.useGlobalFilters(
+      new ProblemDetailsFilter(
+        createAllowedMethodsResolver(() =>
+          expressRouteStack(app.getHttpAdapter().getInstance()),
+        ),
+      ),
+    );
     await app.init();
 
     const database = new TemporaryDatabase(prisma, url, runId);

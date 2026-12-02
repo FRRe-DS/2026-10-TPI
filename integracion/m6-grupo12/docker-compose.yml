@@ -1,6 +1,6 @@
 # Entorno de integración M8 (Grupo 10) + M6 real (Grupo 12) en una sola máquina.
 #
-# Se usa SUMADO al docker-compose.yml de la raíz (ver levantar.sh):
+# Se usa SUMADO al docker-compose.yml de la raíz (ver levantar.mjs):
 #   docker compose -f docker-compose.yml -f integracion/m6-grupo12/docker-compose.yml ...
 #
 # Qué se comparte entre los dos módulos:
@@ -111,7 +111,7 @@ services:
       AUTH_JWKS_URI: http://keycloak:8080/realms/ds-2026-realm/protocol/openid-connect/certs
       AUTH_TOKEN_URL: http://keycloak:8080/realms/ds-2026-realm/protocol/openid-connect/token
       AUTH_CLIENT_ID: grupo-12
-      AUTH_CLIENT_SECRET: ${M6_AUTH_CLIENT_SECRET:?Ejecutá integracion/m6-grupo12/levantar.sh}
+      AUTH_CLIENT_SECRET: ${M6_AUTH_CLIENT_SECRET:?Ejecutá node integracion/m6-grupo12/levantar.mjs}
       # M6 valida el QR contra el M8 real (RF-6.4 / RF-8.3)
       M8_API_URL: http://backend:3000
       M8_TIMEOUT_MS: '3000'

@@ -33,6 +33,7 @@ import {
   saveIdempotency,
 } from '../../../../common/contract-security.util';
 import { Roles } from '../../../../common/auth';
+import { TIPOS_EVENTO } from '../../domain/event-types';
 
 @ApiTags('Notificaciones')
 @ApiBearerAuth()
@@ -157,6 +158,7 @@ export class NotificationsController {
   @ApiQuery({ name: 'status', required: false })
   @ApiQuery({ name: 'canal', required: false, enum: ['EMAIL', 'SMS', 'PUSH'] })
   @ApiQuery({ name: 'referenciaId', required: false })
+  @ApiQuery({ name: 'tipoEvento', required: false, enum: TIPOS_EVENTO })
   @ApiQuery({ name: 'page', required: false })
   @ApiQuery({ name: 'size', required: false })
   @ApiResponse({ status: 401, description: 'No autenticado' })
@@ -170,12 +172,14 @@ export class NotificationsController {
     @Query('size') size?: string,
     @Query('canal') canal?: string,
     @Query('referenciaId') referenciaId?: string,
+    @Query('tipoEvento') tipoEvento?: string,
   ) {
     return this.notificationsService.listarPaginadas({
       recipient: destinatarioId ?? recipient,
       status: estado ?? status,
       canal,
       referenciaId,
+      tipoEvento,
       page: page !== undefined ? Number(page) : 0,
       size: size !== undefined ? Number(size) : 20,
     });

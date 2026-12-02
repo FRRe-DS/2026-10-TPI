@@ -41,6 +41,7 @@ import {
   saveIdempotency,
 } from '../../common/contract-security.util';
 import { Roles } from '../../common/auth';
+import { normalizarTipoEvento } from '../notifications/domain/event-types';
 
 export class DestinatarioEventoDto {
   @ApiProperty({ example: 'usr-uuid-3003' })
@@ -419,6 +420,9 @@ export class EventsController {
           content,
           referenceId,
           referenceType,
+          ...(normalizarTipoEvento(tipoUpper)
+            ? { eventType: normalizarTipoEvento(tipoUpper) }
+            : {}),
           ...(shouldAttachPdf && issued?.pdf
             ? {
                 attachments: [

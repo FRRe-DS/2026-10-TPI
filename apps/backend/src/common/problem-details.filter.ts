@@ -4,10 +4,12 @@ import {
   ExceptionFilter,
   HttpException,
   HttpStatus,
+  NotFoundException,
 } from '@nestjs/common';
 import { Request, Response } from 'express';
 import * as crypto from 'crypto';
 import { QrReplacedException } from '../modules/documents/domain/exceptions/qr-replaced.exception';
+import { AllowedMethodsResolver } from './http/allowed-methods';
 
 const VALID_REQUEST_ID = /^[A-Za-z0-9._-]{1,128}$/;
 
@@ -57,6 +59,13 @@ export function resolveRequestId(rawHeader?: string | string[]): string {
  */
 @Catch()
 export class ProblemDetailsFilter implements ExceptionFilter {
+  /**
+   * @param allowedMethods Métodos registrados por ruta. Si se indica, una ruta existente
+   *   llamada con un método no definido responde `405` con `Allow` (contrato M8) en
+   *   lugar del `404` de Express.
+   */
+  constructor(private readonly allowedMethods?: AllowedMethodsResolver) {}
+
   catch(exception: unknown, host: ArgumentsHost): void {
     const ctx = host.switchToHttp();
     const response = ctx.getResponse<Response>();
@@ -75,10 +84,16 @@ export class ProblemDetailsFilter implements ExceptionFilter {
                 ? HttpStatus.PAYLOAD_TOO_LARGE
                 : HttpStatus.INTERNAL_SERVER_ERROR;
 
-    const status =
+    let status =
       rawStatus >= 400 && rawStatus <= 599
         ? rawStatus
         : HttpStatus.INTERNAL_SERVER_ERROR;
+
+    // 405: la ruta existe pero no con este método (Express solo informa 404).
+    const methodNotAllowed = this.resolveMethodNotAllowed(exception, status, request);
+    if (methodNotAllowed) {
+      status = HttpStatus.METHOD_NOT_ALLOWED;
+    }
 
     const exceptionResponse =
       exception instanceof HttpException
@@ -97,7 +112,11 @@ export class ProblemDetailsFilter implements ExceptionFilter {
     let customTitle: string | undefined;
     let allowHeader: string | undefined;
 
-    if (typeof exceptionResponse === 'string') {
+    if (methodNotAllowed) {
+      detail = methodNotAllowed.detail;
+      errorName = 'Method Not Allowed';
+      allowHeader = methodNotAllowed.allow;
+    } else if (typeof exceptionResponse === 'string') {
       detail = exceptionResponse;
     } else if (exceptionResponse && typeof exceptionResponse === 'object') {
       const resObj = exceptionResponse as Record<string, unknown>;
@@ -165,5 +184,30 @@ export class ProblemDetailsFilter implements ExceptionFilter {
       timestamp: new Date().toISOString(),
       path: instance,
     });
+  }
+
+  private resolveMethodNotAllowed(
+    exception: unknown,
+    status: number,
+    request: Request | undefined,
+  ): { allow: string; detail: string } | undefined {
+    if (!this.allowedMethods || status !== HttpStatus.NOT_FOUND) return undefined;
+    if (!(exception instanceof NotFoundException) || !request?.method) return undefined;
+
+    const path = (request.originalUrl || request.url || '').split('?')[0];
+    const method = request.method.toUpperCase();
+    let allowed: string[];
+    try {
+      allowed = this.allowedMethods(path);
+    } catch {
+      return undefined; // el filtro de errores nunca debe lanzar
+    }
+    if (allowed.length === 0 || allowed.includes(method)) return undefined;
+
+    const allow = allowed.join(', ');
+    return {
+      allow,
+      detail: `El método ${method} no está definido para ${path}. Métodos admitidos: ${allow}.`,
+    };
   }
 }

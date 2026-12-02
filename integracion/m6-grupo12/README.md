@@ -30,23 +30,41 @@ Levanta nuestro M8 completo y el **M6 Gestión de Viajes del Grupo 12** (repo
 
 ## Requisitos
 
-- Docker con Compose v2, `git`, `curl` y Node 22.
-- Puertos libres: 3000, 3006, 5173, 5432 (o 5433), 5672, 6379, 8025, 8081, 15672.
-- Unos 4 GB de RAM libres para Keycloak y los dos backends.
+- Docker con Compose v2 (en Windows, Docker Desktop con motor WSL 2), `git` y Node 22.
+- Puertos libres: 3000, 3006, 5173, 5432 (o 5433), 5672, 6379, 8025, 8081, 15672, 1025.
+- Unos 4 GB de RAM para Docker (en Docker Desktop, 6 GB o más en *Settings → Resources*).
+
+Todos los scripts son Node puro: los comandos son los mismos en Windows (PowerShell o cmd),
+Linux y macOS, y se corren desde la raíz del repo.
+
+## Verificar todo en una PC nueva
+
+```bash
+git clone https://github.com/FRRe-DS/2026-10-TPI.git && cd 2026-10-TPI
+cp .env.example .env            # en Windows: copy .env.example .env
+node integracion/m6-grupo12/verificar.mjs
+```
+
+Revisa los requisitos, levanta el entorno y corre `demo.mjs`, el smoke test y
+`preparar-presentacion.mjs`. Termina en `TODO OK` o con la lista de lo que falló; la salida de
+cada paso queda en `.verificacion/`. `--completo` suma los tests unitarios y de integración
+(con `npm ci`); `--sin-levantar` usa el entorno ya levantado.
 
 ## Levantar
 
 ```bash
-integracion/m6-grupo12/levantar.sh
-# Si ya tenés un Postgres local en 5432:
-POSTGRES_PORT=5433 integracion/m6-grupo12/levantar.sh
+node integracion/m6-grupo12/levantar.mjs
 ```
+
+Si ya tenés un Postgres local en 5432, poné `POSTGRES_PORT=5433` en el `.env` (también se
+puede pasar como variable de entorno). En Linux y macOS, `integracion/m6-grupo12/levantar.sh`
+es un atajo al mismo script.
 
 El script:
 
 1. Clona `FRRe-DS/2026-12-TPI` en `integracion/m6-grupo12/.m6-repo/`, que está en el
-   `.gitignore`, y lo fija en el commit verificado `e6c8e39`. Para probar otro, usá
-   `M6_REF=<commit>`.
+   `.gitignore`, y lo fija en el commit verificado `2dc7b57`. Para probar otro, usá
+   `M6_REF=<commit>`. Sin internet usa lo ya descargado y no reconstruye las imágenes.
 2. Toma el secreto de desarrollo de la cuenta `grupo-12` del realm de ese repo.
 3. Construye y levanta M8 (backend y panel), M6, su base, Keycloak, RabbitMQ, Redis y Mailpit.
 4. Le agrega al realm el claim estándar `email` en los tokens de persona (ver
@@ -56,18 +74,20 @@ El script:
 La primera vez tarda unos minutos por las imágenes y el build. Otros comandos:
 
 ```bash
-integracion/m6-grupo12/levantar.sh estado              # contenedores
-integracion/m6-grupo12/levantar.sh logs m6-backend     # logs de M6 (o backend, keycloak…)
-integracion/m6-grupo12/levantar.sh bajar               # detiene todo y conserva los datos
+node integracion/m6-grupo12/levantar.mjs estado            # contenedores
+node integracion/m6-grupo12/levantar.mjs logs m6-backend   # logs de M6 (o backend, keycloak…)
+node integracion/m6-grupo12/levantar.mjs bajar             # detiene todo y conserva los datos
 ```
 
 ## Scripts
 
 | Script | Para qué |
 |---|---|
-| `levantar.sh` | Levanta o baja el entorno integrado |
+| `verificar.mjs [--completo]` | Revisa la PC, levanta todo y corre todas las pruebas de la presentación |
+| `levantar.mjs` | Levanta o baja el entorno integrado (`levantar.sh` es un atajo en Linux/macOS) |
 | `demo.mjs [--pausado]` | Viaje completo con chequeos; `--pausado` espera Enter en cada paso |
 | `preparar-presentacion.mjs` | Carga los datos de prueba de la presentación y guarda sus IDs en `.presentacion.json` |
+| `token.mjs <cuenta>` | Imprime un token real (cliente1, conductor1, operador1, M5, M6, M7, M9) para probar a mano en Swagger |
 | `reintento-en-vivo.mjs` | RF-8.6: el aviso FALLIDO preparado pasa a ENVIADA cuando M5 informa el contacto |
 
 El guion de la presentación está en [`docs/PRESENTACION.md`](../../docs/PRESENTACION.md).
@@ -99,7 +119,7 @@ Durante la presentación conviene tener abiertos:
 - **RabbitMQ** (http://localhost:15672, `guest`/`guest`): exchange `m6.events` y la cola de M8.
 - **Panel de M8** (http://localhost:5173): sigue entrando con el proveedor local de
   desarrollo, que convive con Keycloak solo en este entorno.
-- **Swagger de M8** (http://localhost:3000/api/docs) y **de M6** (http://localhost:3006/api/docs)
+- **Swagger de M8** (http://localhost:3000/api/docs) y **de M6** (http://localhost:3006/docs)
   para mostrar los contratos.
 
 El guion se puede correr varias veces: cada corrida crea un viaje nuevo. También se puede
@@ -156,7 +176,7 @@ en su `ds-2026-realm.json`. Así el ajuste deja de depender de este script.
 |---|---|
 | `port is already allocated` en 5432 | Ya hay un Postgres local: usá `POSTGRES_PORT=5433`. |
 | `port is already allocated` en 5672 u 8081 | Está levantado el compose propio de M6 o de otro grupo: bajalo antes. |
-| M8 responde 401 a tokens de Keycloak | Revisá `levantar.sh logs backend`. El `iss` del token tiene que ser `http://localhost:8081/realms/ds-2026-realm` y su `azp` tiene que estar en `AUTH_JWT_AUTHORIZED_PARTIES`. |
+| M8 responde 401 a tokens de Keycloak | Revisá `node integracion/m6-grupo12/levantar.mjs logs backend`. El `iss` del token tiene que ser `http://localhost:8081/realms/ds-2026-realm` y su `azp` tiene que estar en `AUTH_JWT_AUTHORIZED_PARTIES`. |
 | `start` de M6 devuelve 502/503 | M6 no llega a M8: revisá que `tpi_m6_backend` esté en la red `microservices_net`. |
 | No llegan correos | Mirá el estado y el error en `GET /api/v1/notificaciones?referenciaId=<viajeId>` con un token de operador. |
-| `keycloak-config` terminó con error | `levantar.sh logs keycloak-config`. Volver a correr `levantar.sh` lo reintenta. |
+| `keycloak-config` terminó con error | `node integracion/m6-grupo12/levantar.mjs logs keycloak-config`. Volver a levantar lo reintenta. |

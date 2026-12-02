@@ -14,6 +14,7 @@ import {
   ProblemDetailsFilter,
   resolveRequestId,
 } from './common/problem-details.filter';
+import { createAllowedMethodsResolver, expressRouteStack } from './common/http/allowed-methods';
 import { httpTelemetry } from './observability/http-telemetry';
 
 async function bootstrap() {
@@ -83,7 +84,13 @@ async function bootstrap() {
     }),
   );
 
-  app.useGlobalFilters(new ProblemDetailsFilter());
+  app.useGlobalFilters(
+    new ProblemDetailsFilter(
+      createAllowedMethodsResolver(() =>
+        expressRouteStack(app.getHttpAdapter().getInstance()),
+      ),
+    ),
+  );
 
   const config = new DocumentBuilder()
     .setTitle('DS 2026 API - Módulo 8: Notificaciones, Documentos y Soporte')

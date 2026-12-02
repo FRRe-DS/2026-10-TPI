@@ -1,4 +1,5 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
+import { isEmail } from 'class-validator';
 import {
   recordNotification,
   reportTelemetry,
@@ -11,9 +12,16 @@ import {
 } from '../../domain/ports/notification-log.repository.port';
 import { NotificationSenderPort } from '../../domain/ports/notification-sender.port';
 
+export type SendNotificationCommand = SendNotificationDto & {
+  recipientUserId?: string;
+  failureReason?: string;
+};
+
 @Injectable()
 export class SendNotificationUseCase {
+  private readonly logger = new Logger(SendNotificationUseCase.name);
   private readonly maxRetries = 3;
+  private readonly inFlight = new Map<string, Promise<any>>();
 
   constructor(
     private readonly sender: NotificationSenderPort,
@@ -21,7 +29,7 @@ export class SendNotificationUseCase {
   ) {}
 
   async execute(
-    dto: SendNotificationDto,
+    dto: SendNotificationCommand,
     eventId?: string,
     retryPending = false,
     deferRetriesToQueue = false,
@@ -34,15 +42,113 @@ export class SendNotificationUseCase {
   }
 
   private async send(
-    dto: SendNotificationDto,
+    dto: SendNotificationCommand,
     eventId: string | undefined,
     retryPending: boolean,
     deferRetriesToQueue: boolean,
     manualRetry: boolean,
   ) {
+    const deliveryRecipientUserId = eventId
+      ? dto.recipientUserId?.trim() || dto.recipient.trim()
+      : dto.recipientUserId?.trim() || null;
+
+    if (eventId && deliveryRecipientUserId) {
+      const inFlightKey = `${eventId}::${deliveryRecipientUserId}`;
+      const active = this.inFlight.get(inFlightKey);
+      if (active) {
+        try {
+          const inFlightResult = await active;
+          if (
+            inFlightResult?.success ||
+            (inFlightResult?.status === 'FAILED' && !inFlightResult?.retryable)
+          ) {
+            return {
+              ...inFlightResult,
+              duplicate: true,
+            };
+          }
+        } catch {
+          // Si la promesa en vuelo falló, permitimos continuar con el intento actual
+        }
+      }
+
+      const executionPromise = this.performExecute(
+        dto,
+        eventId,
+        deliveryRecipientUserId,
+        retryPending,
+        deferRetriesToQueue,
+        manualRetry,
+      );
+      this.inFlight.set(inFlightKey, executionPromise);
+      try {
+        return await executionPromise;
+      } finally {
+        this.inFlight.delete(inFlightKey);
+      }
+    }
+
+    return this.performExecute(
+      dto,
+      eventId,
+      deliveryRecipientUserId,
+      retryPending,
+      deferRetriesToQueue,
+      manualRetry,
+    );
+  }
+
+  private async findExistingDelivery(
+    eventId: string,
+    recipientUserId: string,
+    contactRecipient?: string,
+  ): Promise<NotificationLogRecord | null> {
+    if (this.notificationLogRepository.findByEventAndRecipient) {
+      const exact =
+        await this.notificationLogRepository.findByEventAndRecipient(
+          eventId,
+          recipientUserId,
+        );
+      if (exact) {
+        return exact;
+      }
+      // Compatibilidad con registros históricos pre-migración cuyo recipientUserId fue backfilled con recipient (email)
+      if (contactRecipient && contactRecipient !== recipientUserId) {
+        return this.notificationLogRepository.findByEventAndRecipient(
+          eventId,
+          contactRecipient,
+        );
+      }
+      return null;
+    }
+    const legacy = await this.notificationLogRepository.findByEventId(eventId);
+    if (
+      legacy &&
+      legacy.recipientUserId &&
+      legacy.recipientUserId !== recipientUserId &&
+      legacy.recipientUserId !== contactRecipient
+    ) {
+      return null;
+    }
+    return legacy;
+  }
+
+  private async performExecute(
+    dto: SendNotificationCommand,
+    eventId?: string,
+    deliveryRecipientUserId: string | null = null,
+    retryPending = false,
+    deferRetriesToQueue = false,
+    manualRetry = false,
+  ) {
     let existingLog: NotificationLogRecord | null = null;
-    if (eventId) {
-      existingLog = await this.notificationLogRepository.findByEventId(eventId);
+    const allowRetryFailed = retryPending && !deferRetriesToQueue;
+    if (eventId && deliveryRecipientUserId) {
+      existingLog = await this.findExistingDelivery(
+        eventId,
+        deliveryRecipientUserId,
+        dto.recipient.trim(),
+      );
       if (existingLog) {
         if (existingLog.status === 'SENT') {
           reportTelemetry('INFO', 'notification.duplicate.sent');
@@ -64,42 +170,73 @@ export class SendNotificationUseCase {
             retryable: true,
           };
         }
+        if (existingLog.status === 'FAILED' && !allowRetryFailed) {
+          return {
+            success: false,
+            id: existingLog.id,
+            status: 'FAILED' as const,
+            duplicate: true,
+            retryable: false,
+          };
+        }
       }
     }
 
     let status: 'SENT' | 'PENDING' | 'FAILED' = 'SENT';
     let errorMessage: string | null = null;
     let retryCount = 0;
+    let retryable = false;
     const maxRetries = deferRetriesToQueue ? 0 : this.maxRetries;
 
-    if (dto.channel === 'EMAIL') {
-      for (let attempt = 0; attempt <= maxRetries; attempt++) {
-        try {
-          await traceOperation('notification.smtp.send', () =>
-            this.sender.send({
-              channel: dto.channel as any,
-              recipient: dto.recipient,
-              subject: dto.subject,
-              content: dto.content,
-              ...(dto.attachments ? { attachments: dto.attachments } : {}),
-              ...(eventId ? { messageId: `<${eventId}@movilidadurbana.local>` } : {}),
-            }),
-          );
-          status = 'SENT';
-          errorMessage = null;
-          break;
-        } catch (error) {
-          errorMessage = error instanceof Error ? error.message : String(error);
-          status = deferRetriesToQueue ? 'PENDING' : 'FAILED';
-          if (attempt < maxRetries) {
-            retryCount++;
-            reportTelemetry('WARN', 'notification.smtp.retrying');
+    if (dto.failureReason) {
+      status = 'FAILED';
+      errorMessage = dto.failureReason;
+      retryable = false;
+      this.logger.warn(errorMessage);
+    } else if (dto.channel === 'EMAIL') {
+      if (!isEmail(dto.recipient)) {
+        status = 'FAILED';
+        errorMessage =
+          'No existe un medio de entrega disponible: el destinatario no informó una dirección de email válida.';
+        retryable = false;
+        this.logger.warn(errorMessage);
+      } else {
+        for (let attempt = 0; attempt <= maxRetries; attempt++) {
+          try {
+            await traceOperation('notification.smtp.send', () =>
+              this.sender.send({
+                channel: dto.channel as any,
+                recipient: dto.recipient,
+                subject: dto.subject,
+                content: dto.content,
+                ...(dto.attachments ? { attachments: dto.attachments } : {}),
+                ...(eventId
+                  ? {
+                      messageId: `<${eventId}.${encodeURIComponent(deliveryRecipientUserId ?? dto.recipient)}@movilidadurbana.local>`,
+                    }
+                  : {}),
+              }),
+            );
+            status = 'SENT';
+            errorMessage = null;
+            retryable = false;
+            break;
+          } catch (error) {
+            errorMessage = error instanceof Error ? error.message : String(error);
+            status = deferRetriesToQueue ? 'PENDING' : 'FAILED';
+            retryable = true;
+            if (attempt < maxRetries) {
+              retryCount++;
+              reportTelemetry('WARN', 'notification.smtp.retrying');
+            }
           }
         }
       }
     } else {
       status = 'FAILED';
       errorMessage = `No hay un proveedor configurado para el canal ${dto.channel}.`;
+      retryable = false;
+      this.logger.warn(errorMessage);
     }
 
     const previouslyFailed = existingLog?.status === 'FAILED';
@@ -110,9 +247,17 @@ export class SendNotificationUseCase {
             status,
             retryCount: existingLog.retryCount + retryCount + 1,
             lastError: errorMessage,
+            // Un reintento puede usar un contacto que M8 conoció después (agenda de contactos)
+            ...(existingLog.recipient !== dto.recipient ||
+            existingLog.channel !== (dto.channel as any)
+              ? { channel: dto.channel as any, recipient: dto.recipient }
+              : {}),
           })
         : await this.notificationLogRepository.create({
             eventId: eventId || null,
+            ...(deliveryRecipientUserId
+              ? { recipientUserId: deliveryRecipientUserId }
+              : {}),
             channel: dto.channel as any,
             recipient: dto.recipient,
             subject: dto.subject,
@@ -123,7 +268,28 @@ export class SendNotificationUseCase {
             referenceId: dto.referenceId,
             referenceType: dto.referenceType,
           });
-    } catch (error) {
+    } catch (error: any) {
+      // Manejo de condición de carrera si dos procesos intentan insertar el mismo (eventId, recipientUserId) en PostgreSQL (P2002)
+      if (
+        eventId &&
+        deliveryRecipientUserId &&
+        (error?.code === 'P2002' || String(error?.message).includes('unique'))
+      ) {
+        const fresh = await this.findExistingDelivery(
+          eventId,
+          deliveryRecipientUserId,
+          dto.recipient.trim(),
+        );
+        if (fresh) {
+          return {
+            success: fresh.status === 'SENT',
+            id: fresh.id,
+            status: fresh.status,
+            duplicate: true,
+            retryable: fresh.status === 'PENDING',
+          };
+        }
+      }
       reportTelemetry('ERROR', 'notification.persistence.failed');
       throw error;
     }
@@ -144,7 +310,7 @@ export class SendNotificationUseCase {
       success: status === 'SENT',
       id: log.id,
       status,
-      ...(eventId ? { retryable: status !== 'SENT' } : {}),
+      ...(eventId ? { retryable } : {}),
     };
   }
 }

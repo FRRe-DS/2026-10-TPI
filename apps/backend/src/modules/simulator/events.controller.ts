@@ -2,14 +2,15 @@ import {
   BadRequestException,
   Body,
   Controller,
-  Headers,
+
   HttpCode,
   HttpStatus,
   Logger,
   Optional,
   Post,
+  UnprocessableEntityException,
 } from '@nestjs/common';
-import { ApiBody, ApiOperation, ApiProperty, ApiResponse, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiBody, ApiOperation, ApiProperty, ApiResponse, ApiTags } from '@nestjs/swagger';
 import {
   IsArray,
   IsNotEmpty,
@@ -19,17 +20,27 @@ import {
 } from 'class-validator';
 import { NotificationsService } from '../notifications/application/notifications.service';
 import { NotificationChannelDto } from '../notifications/application/dto/send-notification.dto';
+import { computeCanonicalEventPayloadHash } from '../notifications/application/event-idempotency.util';
+import {
+  resolveNotificationDeliveryTarget,
+} from '../notifications/application/notification-channel.resolver';
 import {
   IssuedReceipt,
   IssueReceiptUseCase,
 } from '../documents/application/use-cases/issue-receipt.use-case';
+import { ContactDirectoryService } from '../notifications/application/contact-directory.service';
+import {
+  evaluateEventReceiptEligibility,
+  isValidIsoCurrency,
+  isValidReceiptAmount,
+} from '../documents/application/receipt-policy.util';
 import { RedisService } from '../../common/redis.service';
 import {
   checkIdempotency,
-  parseAndAuthorizeJwt,
+
   saveIdempotency,
 } from '../../common/contract-security.util';
-import * as crypto from 'crypto';
+import { Roles } from '../../common/auth';
 
 export class DestinatarioEventoDto {
   @ApiProperty({ example: 'usr-uuid-3003' })
@@ -190,6 +201,7 @@ const EVENT_SUBJECTS: Record<string, string> = {
 };
 
 @ApiTags('Eventos')
+@ApiBearerAuth()
 @Controller(['eventos', 'events'])
 export class EventsController {
   private readonly logger = new Logger(EventsController.name);
@@ -201,9 +213,11 @@ export class EventsController {
     private readonly notificationsService: NotificationsService,
     private readonly issueReceiptUseCase: IssueReceiptUseCase,
     @Optional() private readonly redis?: RedisService,
+    @Optional() private readonly contactDirectory?: ContactDirectoryService,
   ) {}
 
   @Post()
+  @Roles('SERVICIO')
   @HttpCode(HttpStatus.ACCEPTED)
   @ApiOperation({
     summary: 'Informar un hito de viaje, reserva o pago (RF-8.1, RF-8.2, RF-8.8)',
@@ -213,12 +227,14 @@ export class EventsController {
   @ApiBody({ type: EventoEntradaDto })
   @ApiResponse({ status: 202, description: 'Evento recibido. Se procesa de forma asíncrona.' })
   @ApiResponse({ status: 400, description: 'Solicitud inválida (falta referencia o destinatarios)' })
+  @ApiResponse({ status: 401, description: 'No autenticado (token ausente, expirado o firma inválida)' })
+  @ApiResponse({ status: 403, description: 'Sin permiso (se requiere rol SERVICIO)' })
   @ApiResponse({ status: 422, description: 'Conflicto de idempotencia (mismo eventoId con cuerpo distinto)' })
   async recibirEvento(
     @Body() dto: EventoEntradaDto,
-    @Headers('authorization') authHeader?: string,
+
   ) {
-    parseAndAuthorizeJwt(authHeader, ['SERVICIO']);
+
     if (!dto.eventoId || !dto.tipo || !dto.origen || !dto.ocurridoEn) {
       throw new BadRequestException(
         'Los campos eventoId, tipo, origen y ocurridoEn son obligatorios.',
@@ -237,7 +253,20 @@ export class EventsController {
       );
     }
 
-    // Control de idempotencia por eventoId respaldado en Redis + memoria (RNF-09)
+    if (dto.detalle?.importe !== undefined && dto.detalle?.importe !== null) {
+      if (!isValidReceiptAmount(dto.detalle.importe.monto)) {
+        throw new BadRequestException(
+          'detalle.importe.monto debe ser un número finito mayor o igual a 0.',
+        );
+      }
+      if (!isValidIsoCurrency(dto.detalle.importe.moneda)) {
+        throw new BadRequestException(
+          'detalle.importe.moneda debe ser un código ISO 4217 válido de 3 letras mayúsculas (ej. ARS, USD).',
+        );
+      }
+    }
+
+    // Control de idempotencia por eventoId respaldado en PostgreSQL (compartido con RabbitMQ) + Redis/memoria (RNF-09)
     const bodyHash = this.computePayloadHash(dto);
     const cached = await checkIdempotency(
       this.processedEvents,
@@ -252,10 +281,50 @@ export class EventsController {
     }
 
     const recibidoEn = new Date().toISOString();
+    if (typeof this.notificationsService.registerOrVerifyEvent === 'function') {
+      const registration = await this.notificationsService.registerOrVerifyEvent(
+        dto.eventoId,
+        bodyHash,
+        recibidoEn,
+      );
+      if (registration.conflict) {
+        throw new UnprocessableEntityException({
+          type: '/errores/idempotencia-conflicto',
+          title: 'Clave de idempotencia reutilizada con otro cuerpo',
+          detail: `La clave eventoId "${dto.eventoId}" ya fue utilizada previamente con un contenido diferente.`,
+        });
+      }
+      if (registration.existing) {
+        const existingResponse = {
+          eventoId: dto.eventoId,
+          recibidoEn: registration.receivedAt,
+        };
+        await saveIdempotency(
+          this.processedEvents,
+          this.redis,
+          'evento',
+          dto.eventoId,
+          bodyHash,
+          existingResponse,
+        );
+        this.logger.log(
+          `[EVENTOS] Evento idempotente ya registrado previamente: ${dto.eventoId}`,
+        );
+        return existingResponse;
+      }
+    }
+
     const response = {
       eventoId: dto.eventoId,
       recibidoEn,
     };
+
+    // 0. Agenda de contactos de M8: recordar los contactos informados y completar el email de
+    //    los destinatarios que llegan solo con usuarioId y rol (por ejemplo M6 o M7).
+    //    Se hace DESPUÉS del hash de idempotencia, así el cuerpo original no cambia.
+    if (this.contactDirectory) {
+      dto.destinatarios = await this.contactDirectory.completeRecipients(dto.destinatarios);
+    }
 
     // 1. Evitar repetir un mismo aviso terminal si el emisor reenvía el mismo hito con otro eventoId
     const tipoUpper = dto.tipo.toUpperCase();
@@ -275,52 +344,37 @@ export class EventsController {
       return response;
     }
 
-    // 2. Si el evento implica emisión de comprobante (RF-8.4)
-    const emitsReceipt =
-      tipoUpper === 'VIAJE_FINALIZADO' ||
-      tipoUpper === 'PAGO_CAPTURADO' ||
-      tipoUpper === 'REINTEGRO_REGISTRADO';
-
-    const tripIdForReceipt = dto.viajeId ?? dto.pagoId;
-    const hasExplicitAmount =
-      typeof dto.detalle?.importe?.monto === 'number' && dto.detalle.importe.monto > 0;
-    // Según contrato: VIAJE_FINALIZADO dispara el comprobante cuando informa el importe; si M6
-    // no envía importe, no se inventa un monto falso y lo emitirá PAGO_CAPTURADO desde M7.
-    const shouldIssueReceipt =
-      emitsReceipt &&
-      Boolean(tripIdForReceipt) &&
-      (tipoUpper !== 'VIAJE_FINALIZADO' || hasExplicitAmount);
+    // 2. Si el evento implica emisión de comprobante con datos financieros reales (RF-8.4)
+    const receiptEligibility = evaluateEventReceiptEligibility(dto);
+    const tripIdForReceipt = receiptEligibility.eligible
+      ? receiptEligibility.data.tripId
+      : undefined;
 
     let issued: IssuedReceipt | undefined;
     let clienteDest: DestinatarioEventoDto | undefined;
     let pdfAlreadyDeliveredForTrip = false;
 
-    if (shouldIssueReceipt && tripIdForReceipt) {
-      clienteDest =
-        dto.destinatarios.find((d) => d.rol?.toUpperCase() === 'CLIENTE') ??
-        dto.destinatarios[0];
-      const passengerId = clienteDest?.usuarioId || `usr-${tripIdForReceipt}`;
-      const passengerEmail =
-        clienteDest?.email || `${passengerId}@notificaciones.m8.local`;
-      const amount = hasExplicitAmount ? dto.detalle!.importe!.monto! : 3500;
-      const currency = dto.detalle?.importe?.moneda || 'ARS';
-
+    if (receiptEligibility.eligible && receiptEligibility.data && tripIdForReceipt) {
+      clienteDest = dto.destinatarios[receiptEligibility.clienteDestIndex!];
       pdfAlreadyDeliveredForTrip = await this.wasReceiptPdfDelivered(tripIdForReceipt);
 
       // Emisión automática: registra (idempotente) y genera el PDF como consecuencia del
       // hito. Si el PDF falla, el comprobante queda registrado y el evento sigue su curso.
-      issued = await this.issueReceiptUseCase.execute({
-        tripId: tripIdForReceipt,
-        passengerId,
-        passengerEmail,
-        amount,
-        currency,
-      });
+      issued = await this.issueReceiptUseCase.execute(receiptEligibility.data);
       if (!issued.pdf) {
         this.logger.warn(
           `[EVENTOS] Comprobante ${issued.receipt.receiptCode} registrado sin PDF generado: ${issued.pdfError}`,
         );
       }
+    } else if (
+      !receiptEligibility.eligible &&
+      (tipoUpper === 'VIAJE_FINALIZADO' ||
+        tipoUpper === 'PAGO_CAPTURADO' ||
+        tipoUpper === 'REINTEGRO_REGISTRADO')
+    ) {
+      this.logger.warn(
+        `[EVENTOS] No se emite comprobante para ${dto.tipo} (${dto.eventoId}): ${receiptEligibility.reason}`,
+      );
     }
 
     // 3. Despachar notificaciones multicanal a cada destinatario sin repetir al mismo contacto (RF-8.1, RF-8.2)
@@ -334,37 +388,25 @@ export class EventsController {
       EVENT_SUBJECTS[tipoUpper] ?? `Notificación de ${dto.tipo} (${dto.origen})`;
     const content = this.buildEventMessage(dto);
 
-    const notifiedTargets = new Set<string>();
-    for (let i = 0; i < dto.destinatarios.length; i++) {
-      const dest = dto.destinatarios[i];
-      const preferred = dest.canalesPreferidos?.[0]?.toUpperCase();
-      const channel =
-        preferred === 'SMS'
-          ? NotificationChannelDto.SMS
-          : preferred === 'PUSH'
-            ? NotificationChannelDto.PUSH
-            : NotificationChannelDto.EMAIL;
-
-      const recipient =
-        channel === NotificationChannelDto.EMAIL
-          ? dest.email || `${dest.usuarioId}@notificaciones.m8.local`
-          : channel === NotificationChannelDto.SMS
-            ? dest.telefono || dest.usuarioId
-            : dest.usuarioId;
-
-      const targetKey = `${channel}:${recipient.toLowerCase()}`;
-      if (notifiedTargets.has(targetKey)) {
+    const seenUserIds = new Set<string>();
+    let anyNotificationSent = false;
+    let hasFailedDeliveries = false;
+    for (const dest of dto.destinatarios) {
+      const userId = dest.usuarioId.trim();
+      if (seenUserIds.has(userId)) {
         continue;
       }
-      notifiedTargets.add(targetKey);
+      seenUserIds.add(userId);
 
-      const perRecipientEventId =
-        dto.destinatarios.length === 1 ? dto.eventoId : `${dto.eventoId}:${i}`;
+      const resolved = resolveNotificationDeliveryTarget(dest);
+      const channel = resolved.channel;
+      const recipient = resolved.recipient;
 
       const shouldAttachPdf =
         Boolean(issued?.pdf) &&
         !pdfAlreadyDeliveredForTrip &&
         channel === NotificationChannelDto.EMAIL &&
+        resolved.deliverable &&
         dest === clienteDest &&
         dest.rol?.toUpperCase() !== 'CONDUCTOR';
 
@@ -372,6 +414,7 @@ export class EventsController {
         {
           channel,
           recipient,
+          recipientUserId: userId,
           subject,
           content,
           referenceId,
@@ -387,9 +430,18 @@ export class EventsController {
                 ],
               }
             : {}),
+          ...(resolved.failureReason
+            ? { failureReason: resolved.failureReason }
+            : {}),
         },
-        perRecipientEventId,
+        dto.eventoId,
       );
+
+      if (sendResult?.success) {
+        anyNotificationSent = true;
+      } else {
+        hasFailedDeliveries = true;
+      }
 
       if (shouldAttachPdf && sendResult?.success && tripIdForReceipt) {
         await this.markReceiptPdfDelivered(tripIdForReceipt);
@@ -397,7 +449,7 @@ export class EventsController {
       }
     }
 
-    if (milestoneKey) {
+    if (milestoneKey && anyNotificationSent && !hasFailedDeliveries) {
       await this.markMilestoneProcessed(milestoneKey);
     }
 
@@ -409,7 +461,13 @@ export class EventsController {
       bodyHash,
       response,
     );
-    this.logger.log(`[EVENTOS] Hito ${dto.tipo} (${dto.eventoId}) procesado desde ${dto.origen}`);
+    if (hasFailedDeliveries) {
+      this.logger.warn(
+        `[EVENTOS] Hito ${dto.tipo} (${dto.eventoId}) recibido desde ${dto.origen} con entregas registradas como fallidas`,
+      );
+    } else {
+      this.logger.log(`[EVENTOS] Hito ${dto.tipo} (${dto.eventoId}) procesado desde ${dto.origen}`);
+    }
 
     return response;
   }
@@ -482,15 +540,6 @@ export class EventsController {
   }
 
   private computePayloadHash(dto: EventoEntradaDto): string {
-    const normalized = JSON.stringify({
-      tipo: dto.tipo,
-      origen: dto.origen,
-      viajeId: dto.viajeId ?? null,
-      reservaId: dto.reservaId ?? null,
-      pagoId: dto.pagoId ?? null,
-      destinatarios: dto.destinatarios,
-      detalle: dto.detalle ?? null,
-    });
-    return crypto.createHash('sha256').update(normalized).digest('hex');
+    return computeCanonicalEventPayloadHash(dto);
   }
 }

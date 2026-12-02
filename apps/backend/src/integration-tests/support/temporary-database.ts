@@ -11,6 +11,7 @@ const TABLES = [
   'DocumentReceipt',
   'QrVerificationToken',
   'NotificationLog',
+  'ProcessedEvent',
 ] as const;
 
 interface IdentityRow {

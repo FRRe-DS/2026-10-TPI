@@ -27,23 +27,48 @@ enum NotificationStatus {
 }
 
 model NotificationLog {
-  id            String              @id @default(uuid())
-  eventId       String?             @unique
-  channel       NotificationChannel @default(EMAIL)
-  recipient     String
-  subject       String
-  content       String              @db.Text
-  status        NotificationStatus  @default(PENDING)
-  retryCount    Int                 @default(0)
-  lastError     String?             @db.Text
-  referenceId   String?             // tripId o reservationId
-  referenceType String?             // TRIP, RESERVATION
-  createdAt     DateTime            @default(now())
-  updatedAt     DateTime            @updatedAt
+  id              String              @id @default(uuid())
+  eventId         String?
+  recipientUserId String?
+  channel         NotificationChannel @default(EMAIL)
+  recipient       String
+  subject         String
+  content         String              @db.Text
+  status          NotificationStatus  @default(PENDING)
+  retryCount      Int                 @default(0)
+  lastError       String?             @db.Text
+  referenceId     String?             // tripId o reservationId
+  referenceType   String?             // TRIP, RESERVATION
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
 
+  @@unique([eventId, recipientUserId])
+  @@index([recipientUserId])
   @@index([recipient])
   @@index([status])
   @@index([referenceId])
+}
+
+/// Agenda de contactos propia de M8 (RF-8.1, RF-8.2, RNF-19).
+/// Solo guarda el último contacto que el propio ecosistema le informó a M8: el email de un
+/// destinatario en el cuerpo de un evento, o el claim `email` del token del propio usuario.
+/// M8 no consulta a otros módulos ni lee sus bases para completarla.
+model UserContact {
+  userId    String   @id
+  role      String?
+  email     String?
+  phone     String?
+  source    String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model ProcessedEvent {
+  eventId     String   @id
+  payloadHash String
+  receivedAt  DateTime @default(now())
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 }
 
 // -------------------------------------------------------------
@@ -72,6 +97,7 @@ model QrVerificationToken {
   passengerId String
   isUsed      Boolean   @default(false)
   usedAt      DateTime?
+  replacedAt  DateTime?
   expiresAt   DateTime
   createdAt   DateTime  @default(now())
 

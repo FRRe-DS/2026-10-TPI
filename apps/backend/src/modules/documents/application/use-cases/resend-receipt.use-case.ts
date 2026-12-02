@@ -3,8 +3,11 @@ import {
   Inject,
   NotFoundException,
   BadGatewayException,
+  BadRequestException,
   Logger,
 } from '@nestjs/common';
+import { isEmail } from 'class-validator';
+import { isSyntheticEmail } from '../receipt-policy.util';
 import {
   ReceiptRepositoryPort,
   RECEIPT_REPOSITORY_PORT,
@@ -16,6 +19,7 @@ import {
   ResendReceiptDto,
   ResendReceiptResponseDto,
 } from '../dto/documents.dto';
+import { maskEmail } from '../../../../common/privacy-masking.util';
 
 /**
  * Caso de uso: Reenviar comprobante de viaje por correo electrónico (RF-8.5)
@@ -40,6 +44,16 @@ export class ResendReceiptUseCase {
   ) {}
 
   async execute(dto: ResendReceiptDto): Promise<ResendReceiptResponseDto> {
+    if (
+      !dto.email ||
+      !isEmail(dto.email.trim()) ||
+      isSyntheticEmail(dto.email)
+    ) {
+      throw new BadRequestException(
+        'Se requiere una dirección de email real y válida para reenviar el comprobante.',
+      );
+    }
+
     // 1. Buscar comprobante persistido (por tripId o polimórficamente por comprobanteId/receiptCode)
     let receipt = await this.receiptRepo.findByTripId(dto.tripId);
     if (!receipt && this.receiptRepo.findByIdOrTripId) {
@@ -48,9 +62,7 @@ export class ResendReceiptUseCase {
 
     // 2. Si no existe, responder 404 sin enviar correo
     if (!receipt) {
-      this.logger.warn(
-        `Intento de reenvío para viaje inexistente: tripId=${dto.tripId}`,
-      );
+      this.logger.warn('Intento de reenvío para comprobante inexistente');
       throw new NotFoundException(
         `No existe comprobante registrado para el viaje "${dto.tripId}". ` +
         `Primero registralo vía POST /documents/receipts.`,
@@ -61,6 +73,9 @@ export class ResendReceiptUseCase {
     const pdfBytes = await this.generateReceiptPdfUseCase.execute({
       tripId: receipt.tripId,
       passengerEmail: receipt.passengerEmail,
+      ...(!receipt.passengerEmail && receipt.passengerId
+        ? { passengerId: receipt.passengerId }
+        : {}),
       amount: receipt.amount,
       currency: receipt.currency,
       driverName: receipt.driverName,
@@ -68,9 +83,17 @@ export class ResendReceiptUseCase {
     });
 
     const attachmentFilename = `comprobante-${receipt.receiptCode}.pdf`;
+    // Contrato de M8: el reenvío envía el enlace de descarga. Además se adjunta el PDF.
+    // El enlace solo lleva el identificador opaco del comprobante (RNF-19) y exige sesión.
+    const publicBaseUrl = (process.env.M8_PUBLIC_BASE_URL || 'http://localhost:3000').replace(
+      /\/+$/,
+      '',
+    );
+    const downloadUrl = `${publicBaseUrl}/api/v1/comprobantes/${encodeURIComponent(receipt.id)}/pdf`;
+    const maskedEmail = maskEmail(dto.email);
 
     this.logger.log(
-      `Reenviando comprobante ${receipt.receiptCode} para viaje ${dto.tripId} a ${dto.email} con adjunto ${attachmentFilename}`,
+      `Reenviando comprobante ${receipt.receiptCode} a ${maskedEmail} con adjunto ${attachmentFilename}`,
     );
 
     // 4. Enviar PDF como adjunto oficial
@@ -81,7 +104,8 @@ export class ResendReceiptUseCase {
       content:
         `Estimado/a, adjuntamos su comprobante oficial correspondiente al viaje ` +
         `#${receipt.tripId} (${receipt.receiptCode}). ` +
-        `Total abonado: ${receipt.currency} ${receipt.amount.toFixed(2)}.`,
+        `Total abonado: ${receipt.currency} ${receipt.amount.toFixed(2)}. ` +
+        `También puede descargarlo, iniciando sesión, desde: ${downloadUrl}`,
       referenceId: receipt.tripId,
       referenceType: 'TRIP',
       attachments: [
@@ -96,10 +120,10 @@ export class ResendReceiptUseCase {
     // 6. No informar éxito si falla el envío de correo
     if (!sendResult.success) {
       this.logger.error(
-        `Fallo al enviar correo a ${dto.email} para comprobante ${receipt.receiptCode}`,
+        `Fallo al enviar correo a ${maskedEmail} para comprobante ${receipt.receiptCode}`,
       );
       throw new BadGatewayException(
-        `No se pudo enviar el correo electrónico con el comprobante adjunto a "${dto.email}". ` +
+        `No se pudo enviar el correo electrónico con el comprobante adjunto a "${maskedEmail}". ` +
         `Verifique el estado del servidor de correo.`,
       );
     }

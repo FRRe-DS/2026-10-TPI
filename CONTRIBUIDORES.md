@@ -60,18 +60,23 @@ En el `.env`, configura `SMTP_HOST=localhost`, `SMTP_PORT=1025`, `SMTP_SECURE=fa
 
 #### Notificaciones de viajes y reservas por RabbitMQ
 
-El backend consume los eventos canónicos `trip.completed`, `trip.assigned`, `driver.arrived`, `trip.cancelled`, `reservation.created`, `reservation.confirmed`, `reservation.reminder` y `payment.captured` desde el exchange durable `urban_mobility_events` y la cola durable `m8_notifications_queue`. `trip.completed`, `reservation.created` y `payment.captured` se mapean al esquema coordinado `EventoEntrada` antes de generar la notificación. Para `trip.completed`, primero registra el comprobante de forma idempotente y luego envía el email con el código del comprobante; el `eventId` se registra en `NotificationLog`. Para desarrollo local, inicia RabbitMQ con el plugin de administración:
+El backend consume eventos desde la cola durable `m8_notifications_queue` enlazada a dos exchanges de tipo `topic`:
+
+- **`urban_mobility_events`** (M5, M7 y M9): `trip.completed`, `trip.assigned`, `driver.arrived`, `trip.cancelled`, `payment.captured` y eventos de reservas (`reservation.created`, `reservation.confirmed`, `reservation.reminder`, `reservation.modified`, `reservation.activated`, `reservation.cancelled`, `reservation.expired`).
+- **`m6.events`** (M6 Grupo 12, configurable mediante `RABBITMQ_M6_EXCHANGE`, `RABBITMQ_M6_EXCHANGE_TYPE` y `RABBITMQ_M6_ROUTING_KEYS`): `trip.created` (ACK sin notificación, ya que `VIAJE_ASIGNADO` corresponde a M5), `trip.arrived`, `trip.started`, `trip.completed` (sin importe no genera comprobante) y `trip.cancelled`.
+
+Para desarrollo local, inicia RabbitMQ con el plugin de administración:
 
 ```bash
 docker compose up -d rabbitmq
 ```
 
-Verifica que `RABBITMQ_URL`, `RABBITMQ_EXCHANGE`, `RABBITMQ_QUEUE`, `RABBITMQ_EXCHANGE_TYPE=topic` y `RABBITMQ_TRIP_COMPLETED_ROUTING_KEY=trip.completed` coincidan con la configuración del broker. El consumidor declara un exchange DLX durable de tipo `direct` (`RABBITMQ_DLX_EXCHANGE`) y lo enlaza a `notifications.failed` (`RABBITMQ_FAILED_QUEUE`). Los correos reintentables fallidos permanecen como `PENDING` (`PENDIENTE`) durante los tres reintentos, programados con TTL de 30, 60 y 120 segundos. Si se agotan, el evento se publica y confirma en el DLX, y el `NotificationLog` pasa a `FAILED` (`FALLIDA`) antes de reconocer el mensaje original. El consumidor reconoce el mensaje original después de confirmar su publicación en una cola TTL separada, por lo que la cola principal puede procesar otros mensajes mientras transcurre la espera. Inicia el backend después de RabbitMQ; el consumidor declara las colas y bindings al arrancar.
+Verifica que `RABBITMQ_URL`, `RABBITMQ_EXCHANGE`, `RABBITMQ_QUEUE`, `RABBITMQ_EXCHANGE_TYPE=topic`, `RABBITMQ_TRIP_COMPLETED_ROUTING_KEY=trip.completed` y `RABBITMQ_M6_EXCHANGE=m6.events` coincidan con la configuración del broker. El consumidor declara un exchange DLX durable de tipo `direct` (`RABBITMQ_DLX_EXCHANGE`) y lo enlaza a `notifications.failed` (`RABBITMQ_FAILED_QUEUE`). Los correos reintentables fallidos permanecen como `PENDING` (`PENDIENTE`) durante los tres reintentos, programados con TTL de 30, 60 y 120 segundos. Si se agotan, el evento se publica y confirma en el DLX, y solo las entregas en `PENDING` pasan a `FAILED` (`FALLIDA`) sin reenviar a destinatarios que ya recibieron su correo. Inicia el backend después de RabbitMQ; el consumidor declara las colas y bindings al arrancar.
 
-Cada evento se deduplica por `eventId` en `NotificationLog`. Antes de probar, aplica el nuevo campo del schema a la base configurada y regenera Prisma:
+Cada evento se deduplica de forma compartida entre REST y RabbitMQ mediante `ProcessedEvent` y la clave compuesta `(eventId, recipientUserId)` en `NotificationLog`. Antes de probar contra una base local o remota, aplica las migraciones versionadas de Prisma y genera el cliente:
 
 ```bash
-npx prisma db push --schema=apps/backend/prisma/schema.prisma
+npx prisma migrate deploy --schema=apps/backend/prisma/schema.prisma
 npm run prisma:generate --workspace=apps/backend
 ```
 
@@ -118,7 +123,7 @@ Invoke-RestMethod `
 
 La respuesta del API de administración debe indicar `routed: true`. En los logs del backend se verá que procesó el evento y, si Mailpit está activo y SMTP configurado, el correo aparecerá en `http://localhost:8025`. Si el proveedor falla, el mismo evento se reintentará con demora; al agotar los intentos, el mensaje queda en `m8_notifications_queue.failed` y el log en `NotificationLog` queda en `FAILED`. Una nueva publicación con el mismo `eventId` reintenta el registro fallido; los eventos ya registrados como `SENT` no generan otro email. Si no se dispone de Docker, se puede usar un RabbitMQ alcanzable configurando `RABBITMQ_URL` y apuntando a su consola de administración para publicar el evento.
 
-El canal `SMS` todavía no tiene proveedor implementado y queda registrado como `FAILED`, sin reintentos automáticos ni marcarse como enviado. SMTP no ofrece entrega exactamente una vez: si el servidor acepta el correo y la conexión se pierde antes de confirmar el resultado, un reintento podría entregar un duplicado. El `Message-ID` estable y la deduplicación evitan duplicados en redeliveries confirmadas, pero no pueden eliminar esa limitación del protocolo.
+Actualmente **`EMAIL` es el único canal de entrega con proveedor implementado** (SMTP). Los canales `SMS` y `PUSH` no tienen proveedor configurado, y las notificaciones sin un email válido del destinatario quedan registradas como `FAILED` sin correos sintéticos ni reintentos automáticos. SMTP no ofrece entrega exactamente una vez: si el servidor acepta el correo y la conexión se pierde antes de confirmar el resultado, un reintento podría entregar un duplicado. El `Message-ID` estable y la deduplicación evitan duplicados en redeliveries confirmadas, pero no pueden eliminar esa limitación del protocolo.
 
 ### Paso 5: Generar el cliente de base de datos (Prisma)
 Una vez que tengas el `.env` con los datos de Supabase, ejecuta este comando para que TypeScript reconozca las tablas y modelos de la base de datos:

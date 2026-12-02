@@ -1,9 +1,10 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { ConflictException, Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaClientKnownRequestError } from '@prisma/client/runtime/library';
 import { PrismaService } from '../../../../common/prisma.service';
 import {
   ReceiptData,
+  ReceiptMotivo,
   ReceiptRecord,
   ReceiptRepositoryPort,
 } from '../../domain/ports/receipt.repository.port';
@@ -39,16 +40,74 @@ export class PrismaReceiptRepository implements ReceiptRepositoryPort {
           // Se libera automáticamente al finalizar la transacción (COMMIT o ROLLBACK).
           await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'trip_receipt_' + data.tripId}))`;
 
-          // Verificación dentro de la transacción protegida por el lock
-          const existing = await tx.documentReceipt.findFirst({
-            where: { tripId: data.tripId },
-          });
+          const incomingMotivo: ReceiptMotivo =
+            data.motivo ?? (data.paymentId ? 'PAGO' : 'FINALIZACION_VIAJE');
+          const isRefund = incomingMotivo === 'REINTEGRO';
+          const incomingCurrency = (data.currency ?? 'ARS').trim().toUpperCase();
 
-          if (existing) {
-            this.logger.log(
-              `Comprobante ya existe para tripId=${data.tripId} (${existing.receiptCode}). Devolviendo existente.`,
+          // 1. Si llega paymentId (M7), verificar primero si ya existe comprobante para ese pago/reintegro
+          if (data.paymentId) {
+            const existingByPayment = await tx.documentReceipt.findFirst({
+              where: { paymentId: data.paymentId },
+            });
+            if (existingByPayment) {
+              const existingRecord = this.toRecord(existingByPayment);
+              this.assertFinancialConsistency(
+                existingRecord,
+                data,
+                incomingCurrency,
+                incomingMotivo,
+              );
+              this.logger.log(
+                `Comprobante ya existe para paymentId=${data.paymentId} (${existingRecord.receiptCode}). Devolviendo existente.`,
+              );
+              return existingRecord;
+            }
+          }
+
+          // 2. Verificar existencia para tripId distinguiendo comprobantes de cobro vs reintegro
+          let existingForFamily: ReceiptRecord | null = null;
+          if (isRefund) {
+            if (typeof tx.documentReceipt.findMany === 'function') {
+              const rowsForTrip = await tx.documentReceipt.findMany({
+                where: { tripId: data.tripId },
+              });
+              const matchingRefund = rowsForTrip
+                .map((row) => this.toRecord(row))
+                .find((rec) => rec.motivo === 'REINTEGRO');
+              existingForFamily = matchingRefund ?? null;
+            }
+          } else {
+            const existingRow = await tx.documentReceipt.findFirst({
+              where: { tripId: data.tripId },
+            });
+            if (existingRow) {
+              const mapped = this.toRecord(existingRow);
+              if (mapped.motivo !== 'REINTEGRO') {
+                existingForFamily = mapped;
+              } else if (typeof tx.documentReceipt.findMany === 'function') {
+                const rowsForTrip = await tx.documentReceipt.findMany({
+                  where: { tripId: data.tripId },
+                });
+                existingForFamily =
+                  rowsForTrip
+                    .map((row) => this.toRecord(row))
+                    .find((rec) => rec.motivo !== 'REINTEGRO') ?? null;
+              }
+            }
+          }
+
+          if (existingForFamily) {
+            this.assertFinancialConsistency(
+              existingForFamily,
+              data,
+              incomingCurrency,
+              incomingMotivo,
             );
-            return this.toRecord(existing);
+            this.logger.log(
+              `Comprobante ya existe para tripId=${data.tripId} (${existingForFamily.receiptCode}). Devolviendo existente.`,
+            );
+            return existingForFamily;
           }
 
           const receiptCode = this.generateReceiptCode();
@@ -57,12 +116,14 @@ export class PrismaReceiptRepository implements ReceiptRepositoryPort {
             data: {
               receiptCode,
               tripId: data.tripId,
+              ...(data.paymentId ? { paymentId: data.paymentId } : {}),
               passengerId: data.passengerId,
               amount: data.amount,
-              currency: data.currency ?? 'ARS',
+              currency: incomingCurrency,
               metadata: {
-                passengerEmail: data.passengerEmail,
+                passengerEmail: data.passengerEmail || null,
                 driverName: data.driverName ?? null,
+                motivo: incomingMotivo,
                 ...(data.metadata ?? {}),
               },
             },
@@ -172,10 +233,41 @@ export class PrismaReceiptRepository implements ReceiptRepositoryPort {
     return true;
   }
 
+  private assertFinancialConsistency(
+    existing: ReceiptRecord,
+    incoming: ReceiptData,
+    incomingCurrency: string,
+    incomingMotivo: ReceiptMotivo,
+  ): void {
+    const amountDiffers = Math.abs(existing.amount - incoming.amount) > 0.0001;
+    const currencyDiffers =
+      existing.currency.toUpperCase() !== incomingCurrency.toUpperCase();
+    const passengerDiffers = existing.passengerId !== incoming.passengerId;
+    const tripDiffers =
+      Boolean(existing.tripId) && existing.tripId !== incoming.tripId;
+    const familyDiffers =
+      (existing.motivo === 'REINTEGRO') !== (incomingMotivo === 'REINTEGRO');
+
+    if (
+      amountDiffers ||
+      currencyDiffers ||
+      passengerDiffers ||
+      tripDiffers ||
+      familyDiffers
+    ) {
+      throw new ConflictException({
+        type: '/errores/comprobante-conflicto-financiero',
+        title: 'Conflicto financiero al registrar comprobante',
+        detail: `Ya existe el comprobante ${existing.receiptCode} para el viaje ${existing.tripId} con datos financieros distintos (${existing.currency} ${existing.amount}, cliente ${existing.passengerId}); no se permite sobrescribirlo silenciosamente.`,
+      });
+    }
+  }
+
   private toRecord(row: {
     id: string;
     receiptCode: string;
     tripId: string | null;
+    paymentId?: string | null;
     passengerId: string;
     amount: { toString(): string };
     currency: string;
@@ -187,16 +279,30 @@ export class PrismaReceiptRepository implements ReceiptRepositoryPort {
       raw !== null && typeof raw === 'object' && !Array.isArray(raw)
         ? (raw as Record<string, unknown>)
         : {};
+    const rawMotivo = meta['motivo'];
+    const motivo: ReceiptMotivo =
+      rawMotivo === 'FINALIZACION_VIAJE' ||
+      rawMotivo === 'PAGO' ||
+      rawMotivo === 'REINTEGRO'
+        ? rawMotivo
+        : row.paymentId
+          ? 'PAGO'
+          : 'FINALIZACION_VIAJE';
 
     return {
       id: row.id,
       receiptCode: row.receiptCode,
       tripId: row.tripId ?? '',
+      ...(row.paymentId ? { paymentId: row.paymentId } : {}),
       passengerId: row.passengerId,
-      passengerEmail: (meta['passengerEmail'] as string) ?? '',
+      passengerEmail:
+        typeof meta['passengerEmail'] === 'string'
+          ? meta['passengerEmail']
+          : '',
       amount: parseFloat(row.amount.toString()),
       currency: row.currency,
       driverName: (meta['driverName'] as string | undefined) ?? undefined,
+      motivo,
       metadata: meta,
       issuedAt: row.createdAt,
     };

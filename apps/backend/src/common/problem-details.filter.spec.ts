@@ -6,6 +6,7 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { ProblemDetailsFilter, resolveRequestId } from './problem-details.filter';
+import { QrReplacedException } from '../modules/documents/domain/exceptions/qr-replaced.exception';
 
 describe('ProblemDetailsFilter (RFC 9457 - Contrato Coordinado Definitivo M8)', () => {
   let filter: ProblemDetailsFilter;
@@ -88,6 +89,30 @@ describe('ProblemDetailsFilter (RFC 9457 - Contrato Coordinado Definitivo M8)', 
       }),
     );
 
+    const { host: hostReplaced, status: statusReplaced, json: jsonReplaced } =
+      createMockHost('/api/v1/qr/validaciones');
+    filter.catch(
+      new ConflictException({
+        type: '/errores/qr-reemplazado',
+        title: 'El QR fue reemplazado',
+        detail:
+          'El código QR fue reemplazado por uno más reciente para el mismo viaje y ya no es válido.',
+      }),
+      hostReplaced,
+    );
+
+    expect(statusReplaced).toHaveBeenCalledWith(409);
+    expect(jsonReplaced).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: '/errores/qr-reemplazado',
+        title: 'El QR fue reemplazado',
+        status: 409,
+        detail:
+          'El código QR fue reemplazado por uno más reciente para el mismo viaje y ya no es válido.',
+        instance: '/api/v1/qr/validaciones',
+      }),
+    );
+
     const { host: host422, json: json422 } = createMockHost('/api/v1/eventos');
     filter.catch(new UnprocessableEntityException('Mismo eventoId con distinto cuerpo'), host422);
 
@@ -120,6 +145,22 @@ describe('ProblemDetailsFilter (RFC 9457 - Contrato Coordinado Definitivo M8)', 
         status: 400,
         detail: 'El título es corto; Falta referencia',
         message: 'El título es corto; Falta referencia',
+      }),
+    );
+  });
+
+  it('debe mapear QrReplacedException y 409 /errores/qr-reemplazado según RFC 9457', () => {
+    const { host, status, json, setHeader } = createMockHost('/api/v1/qr/validaciones');
+    filter.catch(new QrReplacedException(), host);
+
+    expect(setHeader).toHaveBeenCalledWith('Content-Type', 'application/problem+json');
+    expect(status).toHaveBeenCalledWith(409);
+    expect(json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: '/errores/qr-reemplazado',
+        title: 'El QR fue reemplazado',
+        status: 409,
+        instance: '/api/v1/qr/validaciones',
       }),
     );
   });

@@ -11,8 +11,10 @@ describe('PrismaQrTokenRepository (Unit Tests con Mock)', () => {
       qrVerificationToken: {
         create: jest.fn(),
         findUnique: jest.fn(),
+        findMany: jest.fn(),
         updateMany: jest.fn(),
       },
+      $transaction: jest.fn(),
     };
 
     repository = new PrismaQrTokenRepository(mockPrisma as unknown as PrismaService);
@@ -113,6 +115,7 @@ describe('PrismaQrTokenRepository (Unit Tests con Mock)', () => {
         where: {
           token: 'qr_token_atomic',
           isUsed: false,
+          replacedAt: null,
         },
         data: {
           isUsed: true,
@@ -126,6 +129,88 @@ describe('PrismaQrTokenRepository (Unit Tests con Mock)', () => {
 
       const success = await repository.markAsUsed('qr_token_already_used');
       expect(success).toBe(false);
+    });
+  });
+
+  describe('saveAndReplacePrevious', () => {
+    it('debe adquirir advisory lock, marcar previos como reemplazados y guardar el nuevo en una transacción', async () => {
+      const now = new Date();
+      const prevRow = {
+        id: 'uuid-old',
+        token: 'qr_trip-1_old',
+        tripId: 'trip-1',
+        passengerId: 'pass-1',
+        isUsed: false,
+        usedAt: null,
+        replacedAt: null,
+        expiresAt: new Date(Date.now() + 60_000),
+        createdAt: now,
+      };
+      const newRow = {
+        id: 'uuid-new',
+        token: 'qr_trip-1_new',
+        tripId: 'trip-1',
+        passengerId: 'pass-1',
+        isUsed: false,
+        usedAt: null,
+        replacedAt: null,
+        expiresAt: new Date(Date.now() + 60_000),
+        createdAt: now,
+      };
+
+      const tx = {
+        $executeRaw: jest.fn().mockResolvedValue(1),
+        qrVerificationToken: {
+          findMany: jest.fn().mockResolvedValue([prevRow]),
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+          create: jest.fn().mockResolvedValue(newRow),
+        },
+      };
+      mockPrisma.$transaction.mockImplementation(async (fn: any) => fn(tx));
+
+      const result = await repository.saveAndReplacePrevious({
+        token: 'qr_trip-1_new',
+        tripId: 'trip-1',
+        passengerId: 'pass-1',
+        expiresAt: newRow.expiresAt,
+      });
+
+      expect(tx.$executeRaw).toHaveBeenCalled();
+      expect(tx.qrVerificationToken.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: { in: ['uuid-old'] },
+          isUsed: false,
+          replacedAt: null,
+        },
+        data: { replacedAt: expect.any(Date) },
+      });
+      expect(result.record.token).toBe('qr_trip-1_new');
+      expect(result.replacedTokens).toHaveLength(1);
+      expect(result.replacedTokens[0].token).toBe('qr_trip-1_old');
+      expect(result.replacedTokens[0].replacedAt).toBeInstanceOf(Date);
+    });
+
+    it('debe usar fallback en memoria si la transacción falla y rechazar markAsUsed en el reemplazado', async () => {
+      mockPrisma.$transaction.mockRejectedValue(new Error('DB unreachable'));
+
+      await repository.saveAndReplacePrevious({
+        token: 'qr_mem_old',
+        tripId: 'trip-mem',
+        passengerId: 'pass-1',
+        expiresAt: new Date(Date.now() + 60_000),
+      });
+
+      const second = await repository.saveAndReplacePrevious({
+        token: 'qr_mem_new',
+        tripId: 'trip-mem',
+        passengerId: 'pass-1',
+        expiresAt: new Date(Date.now() + 60_000),
+      });
+
+      expect(second.replacedTokens.map((r) => r.token)).toContain('qr_mem_old');
+
+      mockPrisma.qrVerificationToken.updateMany.mockRejectedValue(new Error('DB unreachable'));
+      await expect(repository.markAsUsed('qr_mem_old')).resolves.toBe(false);
     });
   });
 });

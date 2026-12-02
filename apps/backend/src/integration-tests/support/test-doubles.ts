@@ -48,6 +48,15 @@ export class InMemoryRedisDouble {
     this.store.delete(key);
   }
 
+  async compareAndDel(key: string, expectedValue: string): Promise<boolean> {
+    const current = await this.get(key);
+    if (current === expectedValue) {
+      this.store.delete(key);
+      return true;
+    }
+    return false;
+  }
+
   async ping(): Promise<boolean> {
     return true;
   }

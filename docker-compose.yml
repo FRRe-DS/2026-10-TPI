@@ -88,6 +88,9 @@ services:
       RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672
       SMTP_HOST: mailpit
       SMTP_PORT: 1025
+      NODE_ENV: ${NODE_ENV:-development}
+      AUTH_DEV_TOKEN_PROVIDER_ENABLED: ${AUTH_DEV_TOKEN_PROVIDER_ENABLED:-true}
+      M8_PUBLIC_BASE_URL: ${M8_PUBLIC_BASE_URL:-http://localhost:3000}
     ports:
       - '3000:3000'                   # Tu PC:3000 -> contenedor:3000
     depends_on:                       # Espera a que las dependencias estén listas
@@ -120,6 +123,7 @@ services:
         required: false
     environment:
       VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:3000/api/v1}
+      VITE_MAILPIT_URL: ${VITE_MAILPIT_URL:-http://localhost:8025}
     ports:
       - '5173:5173'
     depends_on:

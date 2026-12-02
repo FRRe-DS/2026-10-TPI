@@ -27,7 +27,7 @@ The state and raw TAP are captured **before** cleanup, including failures. Keep 
 
 ## Behavioral contract
 
-- **QR:** issuing returns 201; first validation returns 200 with `valido:true`; replay returns 409 with `/errores/qr-usado`. No idempotency key masks the replay.
+- **QR:** authenticated via the isolated ephemeral RS256 dev token provider (`AUTH_DEV_TOKEN_PROVIDER_ENABLED=true` inside `internal: true`); issuing a new QR supersedes the previous one (`409` `/errores/qr-reemplazado`), first validation of the active QR returns `200` with `valido:true`, and replay with a distinct `Idempotency-Key` returns `409` with `/errores/qr-usado`.
 - **Assignment:** two identical events require two ACKs, no retries/failures, one real correlated Mailpit email, and one `ENVIADA` tracking result with one `EXITO` attempt.
 
 ## Controlled regressions

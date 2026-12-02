@@ -116,6 +116,7 @@ test('completes four linked requests with a single token and records module metr
   run();
   assert.equal(calls.length, 8);
   assert.notEqual(calls[0].url, calls[4].url);
+  assert.notEqual(calls[1].params.headers['Idempotency-Key'], calls[5].params.headers['Idempotency-Key']);
   assert.notEqual(calls[2].params.headers['Idempotency-Key'], calls[6].params.headers['Idempotency-Key']);
   for (const offset of [0, 4]) {
     const [create, validate, notify] = calls.slice(offset, offset + 4);
@@ -123,6 +124,7 @@ test('completes four linked requests with a single token and records module metr
     assert.match(viajeId, new RegExp(`^${uuid}$`));
     assert.deepEqual(create.body, { clienteId: clientId, validezSegundos: 30 });
     assert.deepEqual(validate.body, { token: qrToken, viajeId });
+    assert.match(validate.params.headers['Idempotency-Key'], new RegExp(`^${uuid}$`));
     const { asunto, mensaje, ...notification } = notify.body;
     assert.ok(asunto && mensaje);
     assert.deepEqual(notification, {

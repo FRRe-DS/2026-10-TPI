@@ -4,6 +4,7 @@ export type NotificationStatus = 'PENDING' | 'SENT' | 'FAILED';
 
 export interface CreateNotificationLog {
   eventId?: string | null;
+  recipientUserId?: string | null;
   channel: NotificationChannel;
   recipient: string;
   subject: string;
@@ -18,7 +19,8 @@ export interface CreateNotificationLog {
 export type UpdateNotificationLog = Pick<
   CreateNotificationLog,
   'status' | 'retryCount' | 'lastError'
->;
+> &
+  Partial<Pick<CreateNotificationLog, 'channel' | 'recipient'>>;
 
 export interface NotificationLogRecord extends CreateNotificationLog {
   id: string;
@@ -31,6 +33,12 @@ export interface NotificationLogFilters {
   status?: NotificationStatus;
 }
 
+export interface ProcessedEventRecord {
+  eventId: string;
+  payloadHash: string;
+  receivedAt: Date;
+}
+
 export abstract class NotificationLogRepositoryPort {
   abstract create(log: CreateNotificationLog): Promise<Pick<NotificationLogRecord, 'id'>>;
   abstract update(
@@ -38,6 +46,15 @@ export abstract class NotificationLogRepositoryPort {
     log: UpdateNotificationLog,
   ): Promise<Pick<NotificationLogRecord, 'id'>>;
   abstract findByEventId(eventId: string): Promise<NotificationLogRecord | null>;
-  abstract findById?(id: string): Promise<NotificationLogRecord | null>;
+  findByEventAndRecipient?(
+    eventId: string,
+    recipientUserId: string,
+  ): Promise<NotificationLogRecord | null>;
+  findAllByEventId?(eventId: string): Promise<NotificationLogRecord[]>;
+  findById?(id: string): Promise<NotificationLogRecord | null>;
   abstract findMany(filters?: NotificationLogFilters): Promise<NotificationLogRecord[]>;
+  findProcessedEvent?(eventId: string): Promise<ProcessedEventRecord | null>;
+  createProcessedEvent?(
+    event: Omit<ProcessedEventRecord, 'receivedAt'> & { receivedAt?: Date },
+  ): Promise<ProcessedEventRecord>;
 }

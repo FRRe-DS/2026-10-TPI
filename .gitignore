@@ -23,6 +23,8 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 logs/
+# Log local de hitos de la entrega final (no se versiona)
+logs/hitos.md
 *.log
 
 # Prisma generated & SQLite
@@ -34,6 +36,7 @@ uploads/
 generated-pdfs/
 temp/
 coverage/
+.test-dist/
 .nyc_output/
 
 # OS Files
@@ -47,3 +50,10 @@ Thumbs.db
 *.sublime-workspace
 
 odd/
+
+__pycache__/
+*.pyc
+
+# Repo de M6 (Grupo 12) clonado por integracion/m6-grupo12/levantar.sh
+integracion/m6-grupo12/.m6-repo/
+integracion/m6-grupo12/.presentacion.json

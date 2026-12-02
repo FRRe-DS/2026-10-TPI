@@ -99,6 +99,8 @@ node integracion/m6-grupo12/demo.mjs   # viaje completo: llegada, QR, inicio, fi
 
 La guía completa, con el diagrama, el paso a paso de la demo y los problemas comunes, está en [`integracion/m6-grupo12/README.md`](../integracion/m6-grupo12/README.md).
 
+El guion de la presentación, con los datos de prueba (`preparar-presentacion.mjs`), el reintento en vivo y el mapa para el coloquio, está en [`docs/PRESENTACION.md`](PRESENTACION.md).
+
 ## 8. Apagar y limpiar
 
 ```bash

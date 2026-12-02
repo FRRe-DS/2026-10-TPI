@@ -56,3 +56,4 @@ __pycache__/
 
 # Repo de M6 (Grupo 12) clonado por integracion/m6-grupo12/levantar.sh
 integracion/m6-grupo12/.m6-repo/
+integracion/m6-grupo12/.presentacion.json

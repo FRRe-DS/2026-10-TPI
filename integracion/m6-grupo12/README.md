@@ -61,6 +61,17 @@ integracion/m6-grupo12/levantar.sh logs m6-backend     # logs de M6 (o backend, 
 integracion/m6-grupo12/levantar.sh bajar               # detiene todo y conserva los datos
 ```
 
+## Scripts
+
+| Script | Para qué |
+|---|---|
+| `levantar.sh` | Levanta o baja el entorno integrado |
+| `demo.mjs [--pausado]` | Viaje completo con chequeos; `--pausado` espera Enter en cada paso |
+| `preparar-presentacion.mjs` | Carga los datos de prueba de la presentación y guarda sus IDs en `.presentacion.json` |
+| `reintento-en-vivo.mjs` | RF-8.6: el aviso FALLIDO preparado pasa a ENVIADA cuando M5 informa el contacto |
+
+El guion de la presentación está en [`docs/PRESENTACION.md`](../../docs/PRESENTACION.md).
+
 ## Demostración: un viaje completo
 
 ```bash

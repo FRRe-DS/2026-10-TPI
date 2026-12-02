@@ -3,6 +3,7 @@ import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import * as crypto from 'crypto';
 import * as jwt from 'jsonwebtoken';
 import { CONTRACT_ROLES, DEFAULT_SERVICE_ROLE_ALIASES } from './auth.types';
+import { isEmail } from 'class-validator';
 
 export interface DevTokenRequest {
   sub?: string;
@@ -179,9 +180,11 @@ export class DevTokenProviderService {
         normalizedRoles.push(r);
       }
     }
+    // isEmail (validator.js) en lugar de una regex propia: evita ReDoS con entradas largas.
+    const trimmedEmail = typeof request.email === 'string' ? request.email.trim() : '';
     const email =
-      typeof request.email === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(request.email.trim())
-        ? request.email.trim()
+      trimmedEmail.length > 0 && trimmedEmail.length <= 254 && isEmail(trimmedEmail)
+        ? trimmedEmail
         : undefined;
 
     const sub =

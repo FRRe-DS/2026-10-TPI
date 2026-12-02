@@ -6,6 +6,8 @@
 > Repositorio del Grupo 10 (9 integrantes) para la implementación de **M8** utilizando NestJS, Arquitectura Hexagonal, TypeScript y PostgreSQL.
 
 ### Documentación del Proyecto
+- [Instalación y pruebas en una PC nueva (Windows)](INSTALACION-Y-PRUEBAS.md): Clonar, levantar M8 con el M6 real, verificar todo con una orden y probar cada RF a mano.
+- [Guion de la presentación final y coloquio](docs/PRESENTACION.md): Orden de la demo, datos preparados y quién presenta qué.
 - [Guía de Puesta en Marcha y Flujo de Git](CONTRIBUIDORES.md): Cómo clonar, configurar variables de entorno y trabajar con ramas.
 - [Arquitectura de Software (Hexagonal)](ARQUITECTURA.md): Justificación técnica, desacoplamiento y modelo en capas.
 - [Organización de Roles y Células](ROLES.md): Distribución de responsabilidades para los 9 integrantes (1 Tech Lead + 4 células de 2 personas).

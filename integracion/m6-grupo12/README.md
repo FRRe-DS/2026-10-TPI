@@ -87,6 +87,7 @@ node integracion/m6-grupo12/levantar.mjs bajar             # detiene todo y cons
 | `levantar.mjs` | Levanta o baja el entorno integrado (`levantar.sh` es un atajo en Linux/macOS) |
 | `demo.mjs [--pausado]` | Viaje completo con chequeos; `--pausado` espera Enter en cada paso |
 | `preparar-presentacion.mjs` | Carga los datos de prueba de la presentación y guarda sus IDs en `.presentacion.json` |
+| `token.mjs <cuenta>` | Imprime un token real (cliente1, conductor1, operador1, M5, M6, M7, M9) para probar a mano en Swagger |
 | `reintento-en-vivo.mjs` | RF-8.6: el aviso FALLIDO preparado pasa a ENVIADA cuando M5 informa el contacto |
 
 El guion de la presentación está en [`docs/PRESENTACION.md`](../../docs/PRESENTACION.md).

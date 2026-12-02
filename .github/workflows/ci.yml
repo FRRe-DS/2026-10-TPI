@@ -43,6 +43,9 @@ jobs:
   validate:
     name: Lint, Tests and Build
     runs-on: ubuntu-latest
+    # Solo lee el código: el token del workflow no necesita escribir nada.
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout Código

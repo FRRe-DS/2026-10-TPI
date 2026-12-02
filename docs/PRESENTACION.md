@@ -7,8 +7,9 @@ Presentamos **2.º**, después del Grupo 2. El TP final pide:
 - tener el entorno y los datos de prueba **listos antes de empezar**;
 - un coloquio individual por integrante.
 
-Este documento ordena todo eso. La puesta en marcha técnica del entorno está en
-[`integracion/m6-grupo12/README.md`](../integracion/m6-grupo12/README.md).
+Este documento ordena todo eso. La instalación en la PC de la presentación y las pruebas
+manuales de cada RF están en [`INSTALACION-Y-PRUEBAS.md`](../INSTALACION-Y-PRUEBAS.md); el
+detalle técnico del entorno, en [`integracion/m6-grupo12/README.md`](../integracion/m6-grupo12/README.md).
 
 ---
 

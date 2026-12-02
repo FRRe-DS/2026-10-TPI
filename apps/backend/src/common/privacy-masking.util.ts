@@ -11,6 +11,10 @@ const CARD_PAN_PATTERN =
   /(?<!\d)(?:3[47]\d{2}[ -]\d{6}[ -]\d{5}|[3-6]\d{3}(?:[ -]\d{4}){2,3}(?:[ -]\d{1,3})?|[3-6]\d{12,18})(?!\d)/g;
 const DNI_PATTERN = /(?<![0-9A-Za-z-])\d{7,8}(?![0-9A-Za-z-])/g;
 const CURRENCY_CODE_PATTERN = /^[A-Za-z]{3}$/;
+const AMOUNT_TEXT_PATTERN =
+  /(?:\b(?:ARS|USD|EUR)\s*\d+(?:[.,]\d{1,2})?|\$\s*\d+(?:[.,]\d{1,2})?)/gi;
+const ADDRESS_PATTERN =
+  /\b(?:calle|av\.?|avenida|pasaje|pje\.?|boulevard|blvd\.?|domicilio|direcci[oó]n)\s+[A-Za-zÀ-ÿ0-9°º.,\s-]{3,40}\s+\d{1,5}\b/gi;
 
 /**
  * Enmascara una dirección de correo electrónico para logs de consola (ej. "p***o@ejemplo.com").
@@ -75,5 +79,7 @@ export function maskSensitiveText(text?: string | null): string {
   return text
     .replace(EMAIL_PATTERN, (full) => maskEmail(full))
     .replace(CARD_PAN_PATTERN, '[TARJETA-ENMASCARADA]')
-    .replace(DNI_PATTERN, '[DNI-ENMASCARADO]');
+    .replace(DNI_PATTERN, '[DNI-ENMASCARADO]')
+    .replace(AMOUNT_TEXT_PATTERN, '[MONTO-ENMASCARADO]')
+    .replace(ADDRESS_PATTERN, '[DIRECCION-ENMASCARADA]');
 }

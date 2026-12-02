@@ -371,4 +371,33 @@ describe('DocumentsService - Fachada y Casos de Uso QR (RF-8.3 / RNF-08)', () =>
       expect(verifiedB.valid).toBe(true);
     });
   });
+
+  describe('auditoría de logs (RNF-19)', () => {
+    it('debe enmascarar correo, token QR y datos sensibles en los logs de DocumentsService', async () => {
+      const { Logger } = await import('@nestjs/common');
+      const logSpy = jest.spyOn(Logger.prototype, 'log').mockImplementation();
+
+      try {
+        const generated = await service.generateQr({
+          tripId: 'trip-9082 DNI 42123456',
+          passengerId: 'pass-999',
+          ttlSeconds: 300,
+        });
+        await service.verifyQr({ token: generated.token, tripId: 'trip-9082 DNI 42123456' });
+        await service.resendReceipt({
+          tripId: 'trip-9082 DNI 42123456',
+          email: 'pasajero.real@ejemplo.com',
+        });
+
+        const logs = logSpy.mock.calls.map((c) => String(c[0])).join(' | ');
+        expect(logs).not.toContain(generated.token);
+        expect(logs).not.toContain('pasajero.real@ejemplo.com');
+        expect(logs).not.toContain('42123456');
+        expect(logs).toContain('p***l@ejemplo.com');
+        expect(logs).toContain(`qr_***_${generated.token.slice(-4)}`);
+      } finally {
+        logSpy.mockRestore();
+      }
+    });
+  });
 });

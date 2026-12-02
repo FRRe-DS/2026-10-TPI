@@ -15,6 +15,7 @@ import {
   SupportTicketStatus,
   TicketNumberCollisionError,
 } from '../domain/ports/support-ticket.repository.port';
+import { maskSensitiveText } from '../../../common/privacy-masking.util';
 import * as crypto from 'crypto';
 
 const STATUS_TO_SPANISH: Record<SupportTicketStatus, string> = {
@@ -67,7 +68,7 @@ export class SupportService {
           createdBy: dto.createdBy,
         });
         this.logger.log(
-          `Ticket creado exitosamente: ${ticketNumber} para ${dto.referenceType} ${dto.referenceId}`,
+          `Ticket creado exitosamente: ${ticketNumber} para ${dto.referenceType} ${maskSensitiveText(dto.referenceId)}`,
         );
         return ticket;
       } catch (error) {
@@ -122,6 +123,13 @@ export class SupportService {
       resolutionNote: dto.resolutionNote,
     });
 
+    this.logger.log(
+      `Ticket ${existing.ticketNumber} actualizado: ${existing.status} -> ${updated.status}` +
+        (dto.motivo || dto.resolutionNote
+          ? ` (motivo="${maskSensitiveText(dto.motivo ?? dto.resolutionNote)}")`
+          : ''),
+    );
+
     if (dto.actorId || dto.motivo) {
       const motivo = dto.motivo ?? dto.resolutionNote;
       const historyEntry: SupportTicketHistoryEntry = {
@@ -151,10 +159,15 @@ export class SupportService {
         `Solo se puede reabrir un ticket en estado RESUELTO (estado actual: ${existing.status}).`,
       );
     }
-    return this.repository.updateStatus(existing.id, {
+    const reopened = await this.repository.updateStatus(existing.id, {
       status: 'IN_PROGRESS',
       resolutionNote: resolutionNote ?? existing.resolutionNote ?? undefined,
     });
+    this.logger.log(
+      `Ticket ${existing.ticketNumber} reabierto: RESOLVED -> IN_PROGRESS` +
+        (resolutionNote ? ` (motivo="${maskSensitiveText(resolutionNote)}")` : ''),
+    );
+    return reopened;
   }
 
   async appendHistory(ticketId: string, entry: SupportTicketHistoryEntry): Promise<void> {

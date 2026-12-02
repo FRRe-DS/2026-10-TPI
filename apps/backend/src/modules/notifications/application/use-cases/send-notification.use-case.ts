@@ -11,6 +11,7 @@ import {
   NotificationLogRepositoryPort,
 } from '../../domain/ports/notification-log.repository.port';
 import { NotificationSenderPort } from '../../domain/ports/notification-sender.port';
+import { maskSensitiveText } from '../../../../common/privacy-masking.util';
 
 export type SendNotificationCommand = SendNotificationDto & {
   recipientUserId?: string;
@@ -194,14 +195,14 @@ export class SendNotificationUseCase {
       status = 'FAILED';
       errorMessage = dto.failureReason;
       retryable = false;
-      this.logger.warn(errorMessage);
+      this.logger.warn(maskSensitiveText(errorMessage));
     } else if (dto.channel === 'EMAIL') {
       if (!isEmail(dto.recipient)) {
         status = 'FAILED';
         errorMessage =
           'No existe un medio de entrega disponible: el destinatario no informó una dirección de email válida.';
         retryable = false;
-        this.logger.warn(errorMessage);
+        this.logger.warn(maskSensitiveText(errorMessage));
       } else {
         for (let attempt = 0; attempt <= maxRetries; attempt++) {
           try {
@@ -238,7 +239,7 @@ export class SendNotificationUseCase {
       status = 'FAILED';
       errorMessage = `No hay un proveedor configurado para el canal ${dto.channel}.`;
       retryable = false;
-      this.logger.warn(errorMessage);
+      this.logger.warn(maskSensitiveText(errorMessage));
     }
 
     const previouslyFailed = existingLog?.status === 'FAILED';

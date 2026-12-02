@@ -23,6 +23,10 @@ import {
   NotificationStatus,
   UpdateNotificationLog,
 } from '../domain/ports/notification-log.repository.port';
+import {
+  maskEmail,
+  maskSensitiveText,
+} from '../../../common/privacy-masking.util';
 
 const STATUS_FROM_SPANISH: Record<string, NotificationStatus> = {
   PENDIENTE: 'PENDING',
@@ -164,9 +168,18 @@ export class NotificationsService {
     deferRetriesToQueue = false,
     manualRetry = false,
   ): Promise<NotificationSendResult> {
+    const maskedRecipient =
+      dto.channel === NotificationChannelDto.EMAIL
+        ? maskEmail(dto.recipient)
+        : maskSensitiveText(dto.recipient);
+
     if (dto.failureReason) {
       this.logger.warn(
-        `Registrando notificación [${dto.channel}] sin medio de entrega disponible.`,
+        `Registrando notificación [${dto.channel}] a ${maskedRecipient} sin medio de entrega disponible (${maskSensitiveText(dto.failureReason)}).`,
+      );
+    } else {
+      this.logger.log(
+        `Despachando notificación [${dto.channel}] a ${maskedRecipient} (asunto="${maskSensitiveText(dto.subject)}")`,
       );
     }
     if (manualRetry) {
@@ -476,6 +489,10 @@ export class NotificationsService {
       true,
       false,
       true,
+    );
+
+    this.logger.log(
+      `Reintento manual de notificación ${notificacionId} [${channel}] hacia ${channel === NotificationChannelDto.EMAIL ? maskEmail(recipient) : maskSensitiveText(recipient)} -> ${result.status}`,
     );
 
     return this.toUnifiedNotification({

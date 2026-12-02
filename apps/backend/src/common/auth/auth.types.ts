@@ -38,6 +38,11 @@ export interface JwtAuthConfig {
   jwksUri?: string;
   issuer?: string | string[];
   audience?: string | string[];
+  /**
+   * Clientes emisores admitidos (claim `azp`). Se usa cuando el realm no emite `aud`
+   * (como el realm ds-2026-realm): con AUTH_JWKS_URI hace falta audiencia o esta lista.
+   */
+  authorizedParties?: string[];
   algorithms: string[];
   keycloakClientIds: string[];
   /**

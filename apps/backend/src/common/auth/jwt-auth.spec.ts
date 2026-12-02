@@ -374,6 +374,82 @@ describe('Autenticación JWT criptográfica con JWKS y RBAC (Keycloak + Contrato
     });
   });
 
+  describe('Realm sin claim aud (ds-2026-realm): lista de clientes emisores (azp)', () => {
+    const signWithoutAud = (payload: Record<string, unknown>) =>
+      jwt.sign(payload, trustedKey.privateKeyPem, {
+        algorithm: 'RS256',
+        keyid: trustedKey.kid,
+        issuer: TEST_ISSUER,
+        expiresIn: 300,
+      });
+
+    const serviceWith = (authorizedParties: string[]) =>
+      new JwtAuthService(undefined, {
+        jwksUri,
+        issuer: TEST_ISSUER,
+        audience: undefined,
+        authorizedParties,
+        algorithms: ['RS256'],
+        keycloakClientIds: CONFIGURED_CLIENTS,
+        clockToleranceSeconds: 2,
+      });
+
+    it('acepta un token sin aud cuando su azp está en la lista admitida', async () => {
+      const service = serviceWith(['grupo-12', 'm6-desarrollo']);
+      const token = signWithoutAud({ sub: 'svc-g12', azp: 'grupo-12', roles: ['SERVICIO', 'viajes-be'] });
+      await expect(service.verifyToken(token)).resolves.toMatchObject({
+        sub: 'svc-g12',
+        rol: 'SERVICIO',
+        azp: 'grupo-12',
+      });
+    });
+
+    it('rechaza con 401 un token sin aud emitido para un cliente no admitido o sin azp', async () => {
+      const service = serviceWith(['grupo-12']);
+      await expect(
+        service.verifyToken(signWithoutAud({ sub: 'x', azp: 'grupo-99', roles: ['SERVICIO'] })),
+      ).rejects.toThrow(UnauthorizedException);
+      await expect(
+        service.verifyToken(signWithoutAud({ sub: 'x', roles: ['SERVICIO'] })),
+      ).rejects.toThrow(UnauthorizedException);
+    });
+
+    it('sigue siendo fail-closed si no hay ni audiencia ni lista de clientes configuradas', async () => {
+      const service = serviceWith([]);
+      await expect(
+        service.verifyToken(signWithoutAud({ sub: 'svc-g12', azp: 'grupo-12', roles: ['SERVICIO'] })),
+      ).rejects.toThrow(UnauthorizedException);
+    });
+
+    it('con JWKS externo también acepta tokens del proveedor local de desarrollo (no producción)', async () => {
+      const previous = { ...process.env };
+      process.env.AUTH_DEV_TOKEN_PROVIDER_ENABLED = 'true';
+      process.env.NODE_ENV = 'test';
+      try {
+        const provider = new DevTokenProviderService();
+        const service = new JwtAuthService(provider, {
+          jwksUri,
+          issuer: TEST_ISSUER,
+          audience: undefined,
+          authorizedParties: ['grupo-12'],
+          algorithms: ['RS256'],
+          keycloakClientIds: CONFIGURED_CLIENTS,
+          clockToleranceSeconds: 2,
+        });
+        const dev = provider.issueToken({ role: 'OPERADOR', sub: 'op-local' });
+        await expect(service.verifyToken(dev.access_token)).resolves.toMatchObject({
+          sub: 'op-local',
+          rol: 'OPERADOR',
+        });
+        // Un token del JWKS externo sigue validándose contra el JWKS
+        const external = signWithoutAud({ sub: 'svc-g12', azp: 'grupo-12', roles: ['SERVICIO'] });
+        await expect(service.verifyToken(external)).resolves.toMatchObject({ sub: 'svc-g12' });
+      } finally {
+        process.env = previous;
+      }
+    });
+  });
+
   describe('Extracción de roles planos y anidados de Keycloak', () => {
     it('reconoce role, rol, roles, realm_access.roles y resource_access[clientId].roles', () => {
       expect(extractRolesFromVerifiedPayload({ role: 'servicio' }, CONFIGURED_CLIENTS)).toEqual(['SERVICIO']);
@@ -774,5 +850,44 @@ describe('Roles de servicio del realm de la cátedra y claim email', () => {
     ).toBeUndefined();
     expect(extractEmailFromVerifiedPayload({ email: 'sin-arroba' })).toBeUndefined();
     expect(extractEmailFromVerifiedPayload({})).toBeUndefined();
+  });
+
+  describe('Política del proveedor local de desarrollo con un JWKS externo', () => {
+    const withEnv = (env: Record<string, string | undefined>, fn: () => void) => {
+      const previous = { ...process.env };
+      Object.assign(process.env, env);
+      for (const [k, v] of Object.entries(env)) if (v === undefined) delete process.env[k];
+      try {
+        fn();
+      } finally {
+        process.env = previous;
+      }
+    };
+    const base = {
+      NODE_ENV: 'development',
+      AUTH_DEV_TOKEN_PROVIDER_ENABLED: 'true',
+      AUTH_JWKS_URI: 'http://keycloak:8080/realms/ds-2026-realm/protocol/openid-connect/certs',
+      AUTH_JWT_ISSUER: 'http://localhost:8081/realms/ds-2026-realm',
+    };
+
+    it('por defecto se deshabilita si hay un JWKS externo configurado', () => {
+      withEnv({ ...base, AUTH_DEV_TOKEN_PROVIDER_ALLOW_WITH_JWKS: undefined }, () => {
+        expect(new DevTokenProviderService().isEnabled()).toBe(false);
+      });
+    });
+
+    it('con habilitación explícita convive, pero firma con su propio emisor (nunca el de Keycloak)', () => {
+      withEnv({ ...base, AUTH_DEV_TOKEN_PROVIDER_ALLOW_WITH_JWKS: 'true' }, () => {
+        const provider = new DevTokenProviderService();
+        expect(provider.isEnabled()).toBe(true);
+        expect(provider.getIssuer()).not.toBe(base.AUTH_JWT_ISSUER);
+      });
+    });
+
+    it('en producción nunca se habilita, aunque se pida explícitamente', () => {
+      withEnv({ ...base, NODE_ENV: 'production', AUTH_DEV_TOKEN_PROVIDER_ALLOW_WITH_JWKS: 'true' }, () => {
+        expect(new DevTokenProviderService().isEnabled()).toBe(false);
+      });
+    });
   });
 });

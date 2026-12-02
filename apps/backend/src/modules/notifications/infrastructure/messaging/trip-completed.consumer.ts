@@ -32,6 +32,14 @@ import {
 import { IssueReceiptUseCase } from '../../../documents/application/use-cases/issue-receipt.use-case';
 import { evaluateEventReceiptEligibility } from '../../../documents/application/receipt-policy.util';
 import { ContactDirectoryService } from '../../application/contact-directory.service';
+
+/** Asuntos legibles para los hitos del viaje informados por M6 (llegada, inicio, cancelación). */
+const TRIP_PROGRESS_SUBJECTS: Record<string, string> = {
+  VIAJE_ARRIBO_CONDUCTOR: 'Tu conductor llegó al punto de encuentro',
+  VIAJE_CONDUCTOR_LLEGA: 'Tu conductor llegó al punto de encuentro',
+  VIAJE_INICIADO: 'Tu viaje comenzó',
+  VIAJE_CANCELADO: 'Viaje cancelado',
+};
 import {
   isM6NativeEventCandidate,
   mapM6EventEnvelope,
@@ -924,7 +932,9 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
                       ? `Reserva vencida: ${referenceId}`
                       : event.tipo === 'PAGO_CAPTURADO'
                         ? `Pago capturado: ${referenceId}`
-                        : `Notificación de ${event.tipo} (${event.origen})`;
+                        : TRIP_PROGRESS_SUBJECTS[event.tipo]
+                          ? `${TRIP_PROGRESS_SUBJECTS[event.tipo]}: ${referenceId}`
+                          : `Notificación de ${event.tipo} (${event.origen})`;
 
     const contentParts = [
       `Hito ${event.tipo} informado por ${event.origen} para referencia ${referenceId}.`,

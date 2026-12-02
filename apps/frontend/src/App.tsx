@@ -187,7 +187,7 @@ export default function App() {
     }
   }, [activeTab, fetchTickets]);
 
-  // ─── Carga de Notificaciones desde Supabase (RF-8.6) ──────────────────────────
+  // ─── Carga de Notificaciones desde PostgreSQL (RF-8.6) ──────────────────────────
   const fetchNotifications = useCallback(async () => {
     setLoadingNotifs(true);
     setDirectNotifMsg(null);
@@ -798,7 +798,7 @@ export default function App() {
             <>
               <div className="stats-grid">
                 <div className="glass-card stat-item">
-                  <span className="stat-label">Tickets en Supabase</span>
+                  <span className="stat-label">Tickets en PostgreSQL</span>
                   <span className="stat-value" style={{ color: '#6366f1' }}>{ticketTotal ?? '—'}</span>
                 </div>
                 <div className="glass-card stat-item">
@@ -808,7 +808,7 @@ export default function App() {
                 <div className="glass-card stat-item">
                   <span className="stat-label">Estado de la Base de Datos</span>
                   <span className="stat-value" style={{ color: '#38bdf8', fontSize: '18px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <Database size={20} /> Supabase PostgreSQL
+                    <Database size={20} /> PostgreSQL
                   </span>
                 </div>
                 <div className="glass-card stat-item">
@@ -820,7 +820,7 @@ export default function App() {
               <div className="glass-card">
                 <h3 style={{ marginBottom: '12px', fontSize: '18px' }}>Arquitectura Hexagonal del Módulo 8</h3>
                 <p style={{ color: '#9ca3af', fontSize: '14px', lineHeight: '1.6' }}>
-                  El microservicio implementa arquitectura hexagonal desacoplando el núcleo de dominio de la infraestructura (Prisma ORM sobre Supabase Cloud, Redis 7 para atomicidad de QR de un solo uso, RabbitMQ para eventos de fin de viaje y reservas, y Nodemailer sobre Mailpit para entrega de comprobantes oficiales con PDF vectorial).
+                  El microservicio implementa arquitectura hexagonal desacoplando el núcleo de dominio de la infraestructura (PostgreSQL con Prisma ORM, Redis 7 para atomicidad de QR de un solo uso, RabbitMQ para eventos de fin de viaje y reservas, y Nodemailer sobre Mailpit para entrega de comprobantes oficiales con PDF vectorial).
                 </p>
                 <div className="flex flex-wrap gap-2.5 sm:gap-3 mt-4">
                   <button className="btn btn-primary" onClick={() => setActiveTab('simulator')}>
@@ -851,7 +851,7 @@ export default function App() {
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
                   <div style={{ padding: '12px', background: 'rgba(0,0,0,0.2)', borderRadius: '8px' }}>
                     <div style={{ fontSize: '12px', color: '#9ca3af' }}>PostgreSQL Cloud</div>
-                    <div style={{ fontWeight: 600, color: '#10b981', marginTop: '4px' }}>Supabase Conectado</div>
+                    <div style={{ fontWeight: 600, color: '#10b981', marginTop: '4px' }}>PostgreSQL Conectado</div>
                     <div style={{ fontSize: '11px', color: '#6b7280' }}>5 Tablas Sincronizadas</div>
                   </div>
                   <div style={{ padding: '12px', background: 'rgba(0,0,0,0.2)', borderRadius: '8px' }}>
@@ -884,7 +884,7 @@ export default function App() {
             <div className="grid grid-cols-1 lg:grid-cols-[1fr_360px] gap-6 w-full min-w-0">
               <div className="glass-card min-w-0">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
-                  <h3 style={{ fontSize: '18px' }}>Auditoría y Logs de Envíos en Supabase ({notifications.length})</h3>
+                  <h3 style={{ fontSize: '18px' }}>Auditoría y Logs de Envíos en PostgreSQL ({notifications.length})</h3>
                   <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
                     <select
                       className="form-select flex-1 sm:flex-initial"
@@ -1093,7 +1093,7 @@ export default function App() {
                   <FileText size={18} /> Registrar Comprobante de Viaje (RF-8.4)
                 </h3>
                 <p style={{ color: '#9ca3af', fontSize: '13px', marginBottom: '16px' }}>
-                  Persiste los metadatos del viaje en PostgreSQL Supabase con idempotencia por tripId. El PDF se genera bajo demanda vectorialmente al descargar.
+                  Persiste los metadatos del viaje en PostgreSQL con idempotencia por tripId. El PDF se genera bajo demanda vectorialmente al descargar.
                 </p>
                 <form onSubmit={handleRegisterReceipt} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

@@ -88,7 +88,20 @@ curl -s -X POST $API/viajes/550e8400-e29b-41d4-a716-446655440010/qr \
 
 Todos los endpoints se pueden ejecutar desde Swagger (http://localhost:3000/api/docs) con el botón *Authorize* y el token obtenido.
 
-## 7. Apagar y limpiar
+## 7. Integración con un módulo real (M6 del Grupo 12)
+
+Para la entrega final, M8 se levanta junto con el M6 real del Grupo 12, con un Keycloak y un RabbitMQ compartidos y tokens reales:
+
+```bash
+integracion/m6-grupo12/levantar.sh     # clona M6, construye y levanta todo
+node integracion/m6-grupo12/demo.mjs   # viaje completo: llegada, QR, inicio, fin y correos
+```
+
+La guía completa, con el diagrama, el paso a paso de la demo y los problemas comunes, está en [`integracion/m6-grupo12/README.md`](../integracion/m6-grupo12/README.md).
+
+El guion de la presentación, con los datos de prueba (`preparar-presentacion.mjs`), el reintento en vivo y el mapa para el coloquio, está en [`docs/PRESENTACION.md`](PRESENTACION.md).
+
+## 8. Apagar y limpiar
 
 ```bash
 docker compose down            # conserva los datos (volúmenes)

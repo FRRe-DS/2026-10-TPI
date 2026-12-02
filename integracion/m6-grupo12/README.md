@@ -45,7 +45,7 @@ POSTGRES_PORT=5433 integracion/m6-grupo12/levantar.sh
 El script:
 
 1. Clona `FRRe-DS/2026-12-TPI` en `integracion/m6-grupo12/.m6-repo/`, que está en el
-   `.gitignore`, y lo fija en el commit verificado `e6c8e39`. Para probar otro, usá
+   `.gitignore`, y lo fija en el commit verificado `2dc7b57`. Para probar otro, usá
    `M6_REF=<commit>`.
 2. Toma el secreto de desarrollo de la cuenta `grupo-12` del realm de ese repo.
 3. Construye y levanta M8 (backend y panel), M6, su base, Keycloak, RabbitMQ, Redis y Mailpit.
@@ -99,7 +99,7 @@ Durante la presentación conviene tener abiertos:
 - **RabbitMQ** (http://localhost:15672, `guest`/`guest`): exchange `m6.events` y la cola de M8.
 - **Panel de M8** (http://localhost:5173): sigue entrando con el proveedor local de
   desarrollo, que convive con Keycloak solo en este entorno.
-- **Swagger de M8** (http://localhost:3000/api/docs) y **de M6** (http://localhost:3006/api/docs)
+- **Swagger de M8** (http://localhost:3000/api/docs) y **de M6** (http://localhost:3006/docs)
   para mostrar los contratos.
 
 El guion se puede correr varias veces: cada corrida crea un viaje nuevo. También se puede

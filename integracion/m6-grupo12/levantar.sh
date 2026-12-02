@@ -19,7 +19,7 @@ DIR="$ROOT/integracion/m6-grupo12"
 REPO="$DIR/.m6-repo"
 M6_REPO_URL="https://github.com/FRRe-DS/2026-12-TPI.git"
 # Último commit de M6 verificado con este entorno
-M6_REF="${M6_REF:-e6c8e39}"
+M6_REF="${M6_REF:-2dc7b57}"
 
 SERVICES=(postgres redis rabbitmq mailpit backend frontend keycloak keycloak-config m6-db m6-backend)
 compose=(docker compose -f "$ROOT/docker-compose.yml" -f "$DIR/docker-compose.yml")

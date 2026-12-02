@@ -111,6 +111,17 @@ export class PrismaNotificationLogRepository extends NotificationLogRepositoryPo
     return { items: items as any, total };
   }
 
+  async findTripParticipants(tripId: string): Promise<string[]> {
+    const rows = await this.prisma.notificationLog.findMany({
+      where: { referenceId: tripId, referenceType: 'TRIP', recipientUserId: { not: null } },
+      select: { recipientUserId: true },
+      distinct: ['recipientUserId'],
+    });
+    return rows
+      .map((row) => row.recipientUserId)
+      .filter((id): id is string => typeof id === 'string' && id.length > 0);
+  }
+
   private buildWhere(filters: NotificationLogFilters) {
     return {
       ...(filters.recipient

@@ -11,6 +11,7 @@ import {
   NotFoundException,
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   GoneException,
   UnprocessableEntityException,
   HttpCode,
@@ -28,6 +29,7 @@ import {
 import { DocumentsService } from '../../application/documents.service';
 import { QrReplacedException } from '../../domain/exceptions/qr-replaced.exception';
 import { ContactDirectoryService } from '../../../notifications/application/contact-directory.service';
+import { TripParticipantsService } from '../../../notifications/application/trip-participants.service';
 import {
   GenerateQrDto,
   VerifyQrDto,
@@ -76,7 +78,28 @@ export class DocumentsController {
     private readonly registerReceiptUseCase: RegisterReceiptUseCase,
     @Optional() private readonly redis?: RedisService,
     @Optional() private readonly contactDirectory?: ContactDirectoryService,
+    @Optional() private readonly tripParticipants?: TripParticipantsService,
   ) {}
+
+  /**
+   * 403 si un CLIENTE (sin rol privilegiado) pide el QR de un viaje que M8 sabe que es de
+   * otros usuarios. Si M8 no conoce el viaje, se aplica solo la regla del contrato.
+   */
+  private async assertTripNotForeign(
+    identity: AuthenticatedIdentity | undefined,
+    viajeId: string,
+  ): Promise<void> {
+    if (!identity?.authenticated || !identity.sub || !this.tripParticipants) return;
+    const isPrivileged =
+      hasIdentityRole(identity, 'OPERADOR') || hasIdentityRole(identity, 'SERVICIO');
+    if (isPrivileged || !hasIdentityRole(identity, 'CLIENTE')) return;
+
+    if ((await this.tripParticipants.relation(viajeId, identity.sub)) === 'AJENO') {
+      throw new ForbiddenException(
+        'Sin permiso: el viaje pertenece a otro usuario; un CLIENTE solo puede generar el QR de sus propios viajes.',
+      );
+    }
+  }
 
   // ─── QR (Rutas Originales G10) ─────────────────────────────────────────────
   // Rutas internas del panel de operadores, fuera del contrato. No admiten CLIENTE: no
@@ -257,6 +280,11 @@ export class DocumentsController {
 
     // Regla del contrato: Un CLIENTE solo puede generarlo para sí mismo (clienteId igual a su sub)
     assertResourceOwnership(jwtIdentity, passengerId, ['CLIENTE']);
+
+    // Y solo para un viaje propio: si M8 ya recibió eventos de este viaje y el cliente no
+    // es uno de sus participantes, el viaje es de otro usuario (403). Sin esto, un cliente
+    // que conociera el viajeId podría reemplazar e invalidar el QR del verdadero pasajero.
+    await this.assertTripNotForeign(jwtIdentity, viajeId);
 
     const ttlSeconds = dto.validezSegundos ?? dto.ttlSeconds ?? 600;
     const hash = crypto

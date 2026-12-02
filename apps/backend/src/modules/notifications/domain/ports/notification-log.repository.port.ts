@@ -69,6 +69,8 @@ export abstract class NotificationLogRepositoryPort {
     page: number,
     size: number,
   ): Promise<NotificationLogPage>;
+  /** Usuarios destinatarios de avisos de un viaje (referenceType TRIP), sin repetir. */
+  findTripParticipants?(tripId: string): Promise<string[]>;
   findProcessedEvent?(eventId: string): Promise<ProcessedEventRecord | null>;
   createProcessedEvent?(
     event: Omit<ProcessedEventRecord, 'receivedAt'> & { receivedAt?: Date },

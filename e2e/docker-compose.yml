@@ -54,7 +54,7 @@ services:
       mailpit: { condition: service_started }
 
   e2e:
-    image: node:20-alpine
+    image: node:22-alpine
     command: ["node", "--test", "--test-reporter=tap", "/e2e/qr-replay.test.mjs", "/e2e/assignment.test.mjs"]
     environment:
       E2E_RABBIT_USER: ${E2E_RABBIT_USER}

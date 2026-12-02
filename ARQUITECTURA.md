@@ -102,14 +102,14 @@ npm run prisma:generate
 
 ## 5. Empaquetado OCI y Dockerfile Multi-Stage (RNF-04)
 
-Cumpliendo con **RNF-04**, el microservicio M8 Backend se empaqueta en una imagen de contenedor OCI reproducible, basada en `node:20-alpine`, utilizando una estrategia multi-etapa (`multi-stage build`):
+Cumpliendo con **RNF-04**, el microservicio M8 Backend se empaqueta en una imagen de contenedor OCI reproducible, basada en `node:22-alpine`, utilizando una estrategia multi-etapa (`multi-stage build`):
 
 1. **Etapa `builder`**:
    - Instala dependencias con `npm ci`.
    - Genera el cliente tipado de Prisma (`prisma generate`).
    - Compila el paquete interno `@g10-m8/contracts` y el microservicio `@g10-m8/backend` (`nest build`).
 2. **Etapa `runner`**:
-   - Parte de una imagen limpia y minimalista `node:20-alpine`.
+   - Parte de una imagen limpia y minimalista `node:22-alpine`.
    - Copia únicamente los artefactos compilados (`dist/`), `node_modules` y esquemas de Prisma.
    - Configura el usuario seguro sin privilegios `USER node`.
    - Expone el puerto `3000`, define un `HEALTHCHECK` activo contra `/api/v1/health` y aplica únicamente migraciones versionadas al arrancar (`npx --no-install prisma migrate deploy --schema=apps/backend/prisma/schema.prisma`) antes de iniciar Node.js (deteniendo el arranque si alguna migración falla).

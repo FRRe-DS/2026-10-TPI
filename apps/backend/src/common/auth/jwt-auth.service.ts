@@ -2,6 +2,7 @@ import './node-buffer-compat';
 import { Injectable, Logger, Optional, UnauthorizedException } from '@nestjs/common';
 import * as jwt from 'jsonwebtoken';
 import { JwksClient } from 'jwks-rsa';
+import { isEmail } from 'class-validator';
 import {
   AuthenticatedIdentity,
   CONTRACT_ROLES,
@@ -144,7 +145,7 @@ export function extractEmailFromVerifiedPayload(
   if (payload.email_verified === false) return undefined;
   const email = raw.trim();
   if (email.length === 0 || email.length > 254) return undefined;
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : undefined;
+  return isEmail(email) ? email : undefined;
 }
 
 export function loadJwtAuthConfigFromEnv(env: NodeJS.ProcessEnv = process.env): JwtAuthConfig {

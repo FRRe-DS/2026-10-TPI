@@ -139,16 +139,14 @@ indicado. Qué leer, en qué orden y qué preguntas esperar está en
 
 | Célula | Nombre | Funcionalidad | RF / RNF | Paso del guion |
 |---|---|---|---|---|
-| 1. Notificaciones | Diego | Eventos de M6 por RabbitMQ (colas, reintentos, DLX, idempotencia) | 8.1, 8.8 | 3 (asincronismo) |
-| 1. Notificaciones | Martín López Soto | Eventos REST (`POST /eventos`) y agenda de contactos | 8.1 | 6 (agenda) |
-| 1. Notificaciones | Joaquín Bianciotto | Seguimiento de entrega y reintento manual; métricas y k6 | 8.6, RNF-14, RNF-16 | 6 (reintento) |
+| 1. Notificaciones | Diego | Eventos de M6 por RabbitMQ (colas, reintentos automáticos, DLX, idempotencia) | 8.1, 8.8 | 3 (asincronismo) |
+| 1. Notificaciones | Martín López Soto | Eventos REST (`POST /eventos`), agenda de contactos y reintento manual | 8.1, 8.6 | 6 |
 | 2. Documentos | Luca Villalba | QR de un solo uso (generación, consumo atómico, viaje ajeno) | 8.3 | 3 (QR) |
 | 2. Documentos | Santino Arechavala | Comprobante PDF y reenvío; Testcontainers | 8.4, 8.5 | 5 |
-| 3. Soporte | Lucas Ghione | Tickets: máquina de estados, reapertura, historial, regla del 422 | 8.7 | 7 |
-| 3. Soporte | Bruno Rivero | Tickets desde la seguridad (JWT, roles, `Idempotency-Key` en Redis); CI y CodeQL | 8.7, RNF-12, RNF-17 | 7 |
+| 3. Soporte | Lucas Ghione | Tickets completo: creación con JWT e `Idempotency-Key`, estados, reapertura, historial, regla del 422 | 8.7 | 7 |
 | 4. Panel | Agustín Carrasco Serra | Avisos de reserva del M9 y backoffice de operadores | 8.2, RNF-15 | 4 |
 | 4. Panel | Mauro Stegmayer | Panel: validador de QR y simulador de eventos | RNF-15 | 3 y 4 (en el panel) |
-| Tech Lead | Heber Matta | Arquitectura, decisiones, seguridad (Keycloak/JWT), Docker, integración con M6 | RNF-02, 04, 05, 12, 18 | 1, 2 y 3 |
+| Tech Lead | Heber Matta | Arquitectura, decisiones, seguridad (Keycloak/JWT), Docker, integración con M6; observabilidad, k6 y CI | RNF-02, 04, 05, 12, 14, 16, 17, 18 | 1, 2 y 3 |
 
 ### Preguntas probables
 

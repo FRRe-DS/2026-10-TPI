@@ -111,8 +111,10 @@ export class ContactDirectoryService {
       return;
     }
 
-    await this.save({ userId, role, email, source: 'TOKEN' });
-    this.recentTokenCaptures.set(userId, { email, at: now });
+    // Solo se recuerda la captura si se guardó: ante un error, el próximo request reintenta.
+    if (await this.save({ userId, role, email, source: 'TOKEN' })) {
+      this.recentTokenCaptures.set(userId, { email, at: now });
+    }
   }
 
   private async completeRecipient<T extends NotificationRecipientInput>(
@@ -123,6 +125,10 @@ export class ContactDirectoryService {
 
     const informedEmail = normalizeEmail(recipient.email);
     const informedPhone = normalizePhone(recipient.telefono);
+    if (informedEmail) {
+      // La agenda puede cambiar por el evento: el próximo token del usuario se vuelve a guardar.
+      this.recentTokenCaptures.delete(userId);
+    }
     if (informedEmail || informedPhone) {
       await this.save({
         userId,
@@ -146,11 +152,13 @@ export class ContactDirectoryService {
     email?: string | null;
     phone?: string | null;
     source: ContactSource;
-  }): Promise<void> {
+  }): Promise<boolean> {
     try {
       await this.repository!.upsert(contact);
+      return true;
     } catch (error) {
       this.logFailure('guardar', error);
+      return false;
     }
   }
 

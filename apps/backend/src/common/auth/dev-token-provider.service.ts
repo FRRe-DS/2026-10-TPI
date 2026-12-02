@@ -58,8 +58,12 @@ export class DevTokenProviderService {
     const isProductionOrShared =
       nodeEnv === 'production' || nodeEnv === 'prod' || nodeEnv === 'staging';
     const hasExternalJwks = Boolean(process.env.AUTH_JWKS_URI?.trim());
+    // Convivencia explícita con un JWKS externo (solo entorno local de integración entre
+    // módulos): requiere una segunda variable y nunca aplica en producción ni staging.
+    const allowWithJwks =
+      (process.env.AUTH_DEV_TOKEN_PROVIDER_ALLOW_WITH_JWKS || '').trim().toLowerCase() === 'true';
 
-    if (isProductionOrShared || hasExternalJwks) {
+    if (isProductionOrShared || (hasExternalJwks && !allowWithJwks)) {
       if (flagEnabled) {
         this.logger.error(
           `Proveedor local de tokens efímero estrictamente DESHABILITADO por seguridad ` +
@@ -74,8 +78,14 @@ export class DevTokenProviderService {
     }
 
     this.enabled = flagEnabled;
-    const configuredIssuer = process.env.AUTH_JWT_ISSUER?.split(',')[0]?.trim();
-    const configuredAudience = process.env.AUTH_JWT_AUDIENCE?.split(',')[0]?.trim();
+    // Con un JWKS externo, los tokens locales usan SIEMPRE su propio emisor y audiencia:
+    // nunca se hacen pasar por tokens del emisor real (Keycloak / M1).
+    const configuredIssuer = hasExternalJwks
+      ? undefined
+      : process.env.AUTH_JWT_ISSUER?.split(',')[0]?.trim();
+    const configuredAudience = hasExternalJwks
+      ? undefined
+      : process.env.AUTH_JWT_AUDIENCE?.split(',')[0]?.trim();
     this.issuer = configuredIssuer || DEFAULT_DEV_ISSUER;
     this.audience = configuredAudience || DEFAULT_DEV_AUDIENCE;
 

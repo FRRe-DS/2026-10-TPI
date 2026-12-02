@@ -145,5 +145,26 @@ describe('ContactDirectoryService (agenda de contactos de M8)', () => {
       await service.rememberFromIdentity({ ...identity, email: 'otro@ejemplo.test' });
       expect(repo.upsertCalls).toBe(2);
     });
+
+    it('si un evento cambió el email, el siguiente token del usuario vuelve a guardarse', async () => {
+      const identity = { sub: CLIENTE_ID, roles: ['CLIENTE'], email: 'cliente1@ejemplo.test' };
+      await service.rememberFromIdentity(identity);
+      await service.completeRecipients([
+        { usuarioId: CLIENTE_ID, rol: 'CLIENTE', email: 'otra-direccion@ejemplo.test' },
+      ]);
+      expect(await service.findEmail(CLIENTE_ID)).toBe('otra-direccion@ejemplo.test');
+
+      await service.rememberFromIdentity(identity);
+      expect(await service.findEmail(CLIENTE_ID)).toBe('cliente1@ejemplo.test');
+    });
+
+    it('si la base falla, no da por guardado el email y reintenta en el próximo request', async () => {
+      const identity = { sub: CLIENTE_ID, roles: ['CLIENTE'], email: 'cliente1@ejemplo.test' };
+      repo.failing = true;
+      await service.rememberFromIdentity(identity);
+      repo.failing = false;
+      await service.rememberFromIdentity(identity);
+      expect(await service.findEmail(CLIENTE_ID)).toBe('cliente1@ejemplo.test');
+    });
   });
 });

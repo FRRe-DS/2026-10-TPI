@@ -160,6 +160,7 @@ export function loadJwtAuthConfigFromEnv(env: NodeJS.ProcessEnv = process.env): 
     jwksUri: env.AUTH_JWKS_URI?.trim() || undefined,
     issuer: issuerValues.length <= 1 ? issuerValues[0] : issuerValues,
     audience: audienceValues.length <= 1 ? audienceValues[0] : audienceValues,
+    authorizedParties: parseCsvList(env.AUTH_JWT_AUTHORIZED_PARTIES),
     algorithms: sanitizeAlgorithms(env.AUTH_JWT_ALGORITHMS),
     keycloakClientIds: clientIds.length > 0 ? clientIds : [...DEFAULT_KEYCLOAK_CLIENT_IDS],
     serviceRoleAliases,
@@ -268,13 +269,13 @@ export class JwtAuthService {
     const kid = typeof decoded.header.kid === 'string' ? decoded.header.kid.trim() : undefined;
 
     // 3. Resolución de clave pública y parámetros esperados (iss / aud) desde fuente confiable
-    const { signingKey, expectedIssuers, expectedAudiences } =
+    const { signingKey, expectedIssuers, expectedAudiences, authorizedParties } =
       await this.resolveVerificationMaterial(kid);
 
     const verifyOptions: jwt.VerifyOptions = {
       algorithms: this.config.algorithms as jwt.Algorithm[],
       issuer: toIssuerOption(expectedIssuers),
-      audience: toAudienceOption(expectedAudiences),
+      ...(expectedAudiences.length > 0 ? { audience: toAudienceOption(expectedAudiences) } : {}),
       clockTolerance: this.config.clockToleranceSeconds,
       ignoreExpiration: false,
       ignoreNotBefore: false,
@@ -294,6 +295,16 @@ export class JwtAuthService {
       }
       this.logVerificationFailure(error);
       throw new UnauthorizedException(this.mapJwtErrorMessage(error));
+    }
+
+    // 4b. Sin audiencia configurada, el cliente emisor (azp) debe estar en la lista admitida
+    if (expectedAudiences.length === 0) {
+      const azpClaim =
+        typeof verifiedPayload.azp === 'string' ? verifiedPayload.azp.trim() : undefined;
+      if (!azpClaim || !authorizedParties.includes(azpClaim)) {
+        this.logger.warn('Token JWT rechazado: el cliente emisor (azp) no está admitido.');
+        throw new UnauthorizedException('El token JWT fue emitido para un cliente no admitido.');
+      }
     }
 
     // 5. Exigir claims esenciales tras verificar la firma
@@ -342,15 +353,29 @@ export class JwtAuthService {
     signingKey: string;
     expectedIssuers: string[];
     expectedAudiences: string[];
+    authorizedParties: string[];
   }> {
+    // Tokens del proveedor local de desarrollo (kid propio) conviven con un JWKS externo
+    // para que el panel local siga funcionando en el entorno de integración. El proveedor
+    // está bloqueado en producción (isEnabled() === false).
+    const devMaterial = this.resolveDevProviderMaterial(kid);
+    if (this.jwksClient && devMaterial) {
+      return devMaterial;
+    }
+
     // Modo A: JWKS externo configurado (Keycloak / M1)
     if (this.jwksClient) {
       const expectedIssuers = this.normalizeList(this.config.issuer);
       const expectedAudiences = this.normalizeList(this.config.audience);
+      const authorizedParties = this.config.authorizedParties ?? [];
 
-      if (expectedIssuers.length === 0 || expectedAudiences.length === 0) {
+      if (
+        expectedIssuers.length === 0 ||
+        (expectedAudiences.length === 0 && authorizedParties.length === 0)
+      ) {
         this.logger.error(
-          'Configuración JWT incompleta: con AUTH_JWKS_URI es obligatorio configurar AUTH_JWT_ISSUER y AUTH_JWT_AUDIENCE.',
+          'Configuración JWT incompleta: con AUTH_JWKS_URI es obligatorio configurar AUTH_JWT_ISSUER y ' +
+            'AUTH_JWT_AUDIENCE (o AUTH_JWT_AUTHORIZED_PARTIES si el realm no emite aud).',
         );
         throw new UnauthorizedException('La validación JWT no está completamente configurada.');
       }
@@ -366,6 +391,7 @@ export class JwtAuthService {
           signingKey: key.getPublicKey(),
           expectedIssuers,
           expectedAudiences,
+          authorizedParties,
         };
       } catch {
         this.logger.warn('Token JWT rechazado: no se pudo resolver la clave pública en el JWKS configurado.');
@@ -375,25 +401,46 @@ export class JwtAuthService {
 
     // Modo B: Proveedor local efímero (solo desarrollo/pruebas, jamás en producción)
     if (this.devTokenProvider?.isEnabled()) {
-      const publicKeyPem = this.devTokenProvider.getPublicKeyPem(kid);
-      if (!publicKeyPem) {
+      if (!devMaterial) {
         this.logger.warn('Token JWT rechazado: kid desconocido para el proveedor local de desarrollo.');
         throw new UnauthorizedException('Clave de firma del token JWT no reconocida.');
       }
-      const expectedIssuers = this.normalizeList(this.config.issuer);
-      const expectedAudiences = this.normalizeList(this.config.audience);
-      return {
-        signingKey: publicKeyPem,
-        expectedIssuers:
-          expectedIssuers.length > 0 ? expectedIssuers : [this.devTokenProvider.getIssuer()],
-        expectedAudiences:
-          expectedAudiences.length > 0 ? expectedAudiences : [this.devTokenProvider.getAudience()],
-      };
+      if (!this.jwksClient) {
+        const expectedIssuers = this.normalizeList(this.config.issuer);
+        const expectedAudiences = this.normalizeList(this.config.audience);
+        return {
+          ...devMaterial,
+          expectedIssuers: expectedIssuers.length > 0 ? expectedIssuers : devMaterial.expectedIssuers,
+          expectedAudiences:
+            expectedAudiences.length > 0 ? expectedAudiences : devMaterial.expectedAudiences,
+        };
+      }
     }
 
     // Modo C: Fail-closed si no hay proveedor configurado
     this.logger.error('Token JWT rechazado: no hay JWKS configurado para verificar firmas.');
     throw new UnauthorizedException('La autenticación JWT no está configurada en el servidor.');
+  }
+
+  /**
+   * Material de verificación del proveedor local de desarrollo para un kid propio.
+   * Siempre exige su emisor y audiencia propios (nunca los del JWKS externo).
+   */
+  private resolveDevProviderMaterial(kid?: string): {
+    signingKey: string;
+    expectedIssuers: string[];
+    expectedAudiences: string[];
+    authorizedParties: string[];
+  } | null {
+    if (!kid || !this.devTokenProvider?.isEnabled()) return null;
+    const publicKeyPem = this.devTokenProvider.getPublicKeyPem(kid);
+    if (!publicKeyPem) return null;
+    return {
+      signingKey: publicKeyPem,
+      expectedIssuers: [this.devTokenProvider.getIssuer()],
+      expectedAudiences: [this.devTokenProvider.getAudience()],
+      authorizedParties: [],
+    };
   }
 
   private assertTrustedJwksUri(uri: string): void {

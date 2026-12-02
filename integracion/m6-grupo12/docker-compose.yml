@@ -1,0 +1,142 @@
+# Entorno de integración M8 (Grupo 10) + M6 real (Grupo 12) en una sola máquina.
+#
+# Se usa SUMADO al docker-compose.yml de la raíz (ver levantar.sh):
+#   docker compose -f docker-compose.yml -f integracion/m6-grupo12/docker-compose.yml ...
+#
+# Qué se comparte entre los dos módulos:
+# - Keycloak (hace de M1) con el realm del Grupo 12: una sola instancia, así los tokens
+#   de uno validan en el otro (cada Keycloak genera sus propias claves de firma).
+# - RabbitMQ de M8: M6 publica en el exchange m6.events de ese broker y M8 lo consume.
+# M6 mantiene su propia base PostgreSQL (nunca se comparte la base de otro módulo).
+#
+# Puertos nuevos en el host: 8081 (Keycloak) y 3006 (API de M6). La base de M6 no se
+# publica en el host para no chocar con la de M8.
+
+services:
+  # ─── M1: Keycloak compartido con el realm del Grupo 12 ────────────────────────
+  keycloak:
+    image: quay.io/keycloak/keycloak:23.0.6
+    container_name: tpi_keycloak
+    command: start-dev --import-realm
+    networks:
+      - microservices_net
+    environment:
+      # El emisor (iss) de todos los tokens queda fijado en el host publicado.
+      KC_HOSTNAME: localhost
+      KC_HOSTNAME_PORT: ${KEYCLOAK_PORT:-8081}
+      KC_HOSTNAME_STRICT_BACKCHANNEL: 'false'
+      KC_HOSTNAME_STRICT_HTTPS: 'false'
+      KC_HTTP_ENABLED: 'true'
+      KC_HEALTH_ENABLED: 'true'
+      KEYCLOAK_ADMIN: ${KEYCLOAK_ADMIN:-admin}
+      KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-ds2026}
+    ports:
+      - '${KEYCLOAK_PORT:-8081}:8080'
+    volumes:
+      - ./integracion/m6-grupo12/.m6-repo/keycloak/realm-config:/opt/keycloak/data/import:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/8080 &&
+          printf 'GET /health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3 &&
+          grep -q '"status": "UP"' <&3
+      interval: 5s
+      timeout: 5s
+      retries: 40
+
+  # Configuración única del realm para este entorno: agrega el claim estándar `email`
+  # a los tokens de persona (cliente m6-desarrollo). El realm del Grupo 12 no lo emite,
+  # y tanto M5 (lee el email del JWT) como la agenda de contactos de M8 lo necesitan.
+  keycloak-config:
+    image: quay.io/keycloak/keycloak:23.0.6
+    container_name: tpi_keycloak_config
+    networks:
+      - microservices_net
+    depends_on:
+      keycloak:
+        condition: service_healthy
+    environment:
+      KEYCLOAK_ADMIN: ${KEYCLOAK_ADMIN:-admin}
+      KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-ds2026}
+    entrypoint: ['/bin/bash', '/config/configurar-realm.sh']
+    volumes:
+      - ./integracion/m6-grupo12/configurar-realm.sh:/config/configurar-realm.sh:ro
+    restart: 'no'
+
+  # ─── M6 (Grupo 12): base propia + API ─────────────────────────────────────────
+  m6-db:
+    image: postgres:16
+    container_name: tpi_m6_postgres
+    networks:
+      - m6_internal_net
+    environment:
+      POSTGRES_USER: m6user
+      POSTGRES_PASSWORD: m6_integracion
+      POSTGRES_DB: m6_trips
+    volumes:
+      - m6_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U m6user -d m6_trips']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  m6-backend:
+    build:
+      context: ./integracion/m6-grupo12/.m6-repo
+      dockerfile: backend/Dockerfile
+    container_name: tpi_m6_backend
+    # Red privada con su base + red compartida entre módulos (Keycloak, RabbitMQ, M8)
+    networks:
+      - m6_internal_net
+      - microservices_net
+    depends_on:
+      m6-db:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    environment:
+      PORT: '3006'
+      DATABASE_URL: postgresql://m6user:m6_integracion@m6-db:5432/m6_trips?schema=public
+      # Broker compartido: el de M8 (exchange m6.events, routing keys trip.*)
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672
+      # Sin atajos de demo: todo con tokens reales de Keycloak (RNF-12)
+      ENABLE_DEMO_AUTH: ${M6_ENABLE_DEMO_AUTH:-false}
+      AUTH_ISSUER: http://localhost:${KEYCLOAK_PORT:-8081}/realms/ds-2026-realm
+      AUTH_JWKS_URI: http://keycloak:8080/realms/ds-2026-realm/protocol/openid-connect/certs
+      AUTH_TOKEN_URL: http://keycloak:8080/realms/ds-2026-realm/protocol/openid-connect/token
+      AUTH_CLIENT_ID: grupo-12
+      AUTH_CLIENT_SECRET: ${M6_AUTH_CLIENT_SECRET:?Ejecutá integracion/m6-grupo12/levantar.sh}
+      # M6 valida el QR contra el M8 real (RF-6.4 / RF-8.3)
+      M8_API_URL: http://backend:3000
+      M8_TIMEOUT_MS: '3000'
+      M8_MAX_RETRIES: '1'
+    ports:
+      - '${M6_PORT:-3006}:3006'
+
+  # ─── M8: valida los tokens del Keycloak compartido ────────────────────────────
+  backend:
+    environment:
+      AUTH_JWKS_URI: http://keycloak:8080/realms/ds-2026-realm/protocol/openid-connect/certs
+      AUTH_JWT_ISSUER: http://localhost:${KEYCLOAK_PORT:-8081}/realms/ds-2026-realm
+      # El realm ds-2026-realm no emite `aud`: se admiten solo estos clientes emisores (azp).
+      AUTH_JWT_AUDIENCE: ''
+      AUTH_JWT_AUTHORIZED_PARTIES: ${M8_AUTHORIZED_PARTIES:-grupo-04,grupo-13,grupo-05,grupo-12,grupo-06,grupo-11,grupo-08,grupo-09,grupo-10,m6-desarrollo}
+      # El panel de operadores local sigue usando el proveedor de desarrollo, que convive
+      # con Keycloak solo por esta habilitación explícita (bloqueado en producción) y firma
+      # con su propio emisor, distinto del de Keycloak.
+      AUTH_DEV_TOKEN_PROVIDER_ENABLED: 'true'
+      AUTH_DEV_TOKEN_PROVIDER_ALLOW_WITH_JWKS: 'true'
+
+volumes:
+  m6_pgdata:
+
+networks:
+  # Red privada de M6: solo su API ve su base de datos
+  m6_internal_net:
+    driver: bridge

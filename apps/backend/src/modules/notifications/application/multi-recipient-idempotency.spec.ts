@@ -1,7 +1,7 @@
 import { UnprocessableEntityException } from '@nestjs/common';
 import { Channel, ChannelModel, ConsumeMessage } from 'amqplib';
 import * as amqp from 'amqplib';
-import { EventsController, EventoEntradaDto } from '../../simulator/events.controller';
+import { EventsController, EventoEntradaDto } from '../../events/events.controller';
 import { IssueReceiptUseCase } from '../../documents/application/use-cases/issue-receipt.use-case';
 import {
   CreateNotificationLog,

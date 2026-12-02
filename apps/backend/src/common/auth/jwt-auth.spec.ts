@@ -13,7 +13,7 @@ import { DocumentsController } from '../../modules/documents/infrastructure/cont
 import { DocumentsService } from '../../modules/documents/application/documents.service';
 import { GenerateReceiptPdfUseCase } from '../../modules/documents/application/use-cases/generate-receipt-pdf.use-case';
 import { RegisterReceiptUseCase } from '../../modules/documents/application/use-cases/register-receipt.use-case';
-import { EventsController } from '../../modules/simulator/events.controller';
+import { EventsController } from '../../modules/events/events.controller';
 import { NotificationsService } from '../../modules/notifications/application/notifications.service';
 import { IssueReceiptUseCase } from '../../modules/documents/application/use-cases/issue-receipt.use-case';
 import { NotificationsController } from '../../modules/notifications/infrastructure/controllers/notifications.controller';

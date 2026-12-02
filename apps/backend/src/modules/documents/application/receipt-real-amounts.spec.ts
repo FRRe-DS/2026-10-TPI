@@ -5,7 +5,7 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { PrismaService } from '../../../common/prisma.service';
-import { EventsController, EventoEntradaDto } from '../../simulator/events.controller';
+import { EventsController, EventoEntradaDto } from '../../events/events.controller';
 import { NotificationsService } from '../../notifications/application/notifications.service';
 import { PdfKitReceiptPdfAdapter } from '../infrastructure/adapters/pdfkit-receipt-pdf.adapter';
 import { DocumentsController } from '../infrastructure/controllers/documents.controller';

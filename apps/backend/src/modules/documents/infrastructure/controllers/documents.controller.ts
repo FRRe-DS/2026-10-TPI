@@ -79,9 +79,13 @@ export class DocumentsController {
   ) {}
 
   // ─── QR (Rutas Originales G10) ─────────────────────────────────────────────
+  // Rutas internas del panel de operadores, fuera del contrato. No admiten CLIENTE: no
+  // verifican que el recurso sea del usuario. Un CLIENTE usa las rutas del contrato
+  // (POST /viajes/{viajeId}/qr, GET /comprobantes/{id}/pdf, POST /comprobantes/{id}/reenvios),
+  // que sí lo verifican.
 
   @Post('documents/qr/generate')
-  @Roles('CLIENTE', 'SERVICIO', 'OPERADOR')
+  @Roles('SERVICIO', 'OPERADOR')
   @ApiOperation({ summary: 'Generar código QR temporal de un solo uso para inicio de viaje (RF-8.3)' })
   @ApiResponse({ status: 201, description: 'QR generado exitosamente con DataURL y token' })
   @ApiResponse({ status: 400, description: 'Datos de entrada inválidos' })
@@ -166,7 +170,7 @@ export class DocumentsController {
    * Devuelve 404 si no existe comprobante para ese tripId o comprobanteId.
    */
   @Get('documents/receipts/:tripId/download')
-  @Roles('CLIENTE', 'OPERADOR', 'SERVICIO')
+  @Roles('OPERADOR', 'SERVICIO')
   @ApiOperation({
     summary: 'Descargar comprobante de viaje en PDF (RF-8.4)',
     description:
@@ -196,7 +200,7 @@ export class DocumentsController {
   // ─── Reenvío (RF-8.5 - Ruta Original G10) ──────────────────────────────────
 
   @Post('documents/receipts/resend')
-  @Roles('CLIENTE', 'OPERADOR')
+  @Roles('OPERADOR')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Reenviar comprobante de viaje por email con PDF adjunto (RF-8.5)',

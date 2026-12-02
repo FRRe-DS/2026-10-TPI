@@ -7,6 +7,7 @@ import {
   QR_TOKEN_REPOSITORY_PORT,
 } from '../../domain/ports/qr-token.repository.port';
 import { CachedQrPayload } from '../types/qr-cache.types';
+import { assertOpaqueQrPayload } from '../../domain/qr-payload-privacy';
 import { RedisService } from '../../../../common/redis.service';
 import * as QRCode from 'qrcode';
 import * as crypto from 'crypto';
@@ -24,10 +25,11 @@ export interface GenerateQrResult {
  *
  * Flujo:
  * 1. Calcula TTL (por defecto 300 segundos).
- * 2. Genera token criptográficamente seguro (formato qr_<tripId>_<hex>).
- * 3. Almacena en Redis con TTL para consulta rápida y expiración automática.
- * 4. Persiste en el repositorio de tokens (Prisma / PostgreSQL / Supabase) para trazabilidad.
- * 5. Genera la imagen QR en formato base64 (DataURL) con nivel de corrección alto ('H').
+ * 2. Genera token criptográfico opaco (formato qr_<hex>, sin datos del viaje ni del usuario).
+ * 3. Valida invariante de privacidad RNF-19 mediante assertOpaqueQrPayload.
+ * 4. Almacena en Redis con TTL para consulta rápida y expiración automática.
+ * 5. Persiste en el repositorio de tokens (Prisma / PostgreSQL / Supabase) para trazabilidad.
+ * 6. Genera la imagen QR en formato base64 (DataURL) con nivel de corrección alto ('H').
  */
 @Injectable()
 export class GenerateQrUseCase {
@@ -59,8 +61,9 @@ export class GenerateQrUseCase {
     stage: (value: 'cache' | 'persistence' | 'rendering') => void,
   ): Promise<GenerateQrResult> {
     const ttl = dto.ttlSeconds || 300;
-    const randomHex = crypto.randomBytes(16).toString('hex');
-    const token = `qr_${dto.tripId}_${randomHex}`;
+    const randomHex = crypto.randomBytes(24).toString('hex');
+    const token = `qr_${randomHex}`;
+    assertOpaqueQrPayload(token, [dto.passengerId, dto.tripId]);
     const expiresAt = new Date(Date.now() + ttl * 1000);
 
     const payloadObj: CachedQrPayload = {

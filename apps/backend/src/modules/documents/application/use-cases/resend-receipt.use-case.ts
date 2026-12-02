@@ -16,6 +16,7 @@ import {
   ResendReceiptDto,
   ResendReceiptResponseDto,
 } from '../dto/documents.dto';
+import { maskEmail } from '../../../../common/privacy-masking.util';
 
 /**
  * Caso de uso: Reenviar comprobante de viaje por correo electrónico (RF-8.5)
@@ -48,9 +49,7 @@ export class ResendReceiptUseCase {
 
     // 2. Si no existe, responder 404 sin enviar correo
     if (!receipt) {
-      this.logger.warn(
-        `Intento de reenvío para viaje inexistente: tripId=${dto.tripId}`,
-      );
+      this.logger.warn('Intento de reenvío para comprobante inexistente');
       throw new NotFoundException(
         `No existe comprobante registrado para el viaje "${dto.tripId}". ` +
         `Primero registralo vía POST /documents/receipts.`,
@@ -68,9 +67,10 @@ export class ResendReceiptUseCase {
     });
 
     const attachmentFilename = `comprobante-${receipt.receiptCode}.pdf`;
+    const maskedEmail = maskEmail(dto.email);
 
     this.logger.log(
-      `Reenviando comprobante ${receipt.receiptCode} para viaje ${dto.tripId} a ${dto.email} con adjunto ${attachmentFilename}`,
+      `Reenviando comprobante ${receipt.receiptCode} a ${maskedEmail} con adjunto ${attachmentFilename}`,
     );
 
     // 4. Enviar PDF como adjunto oficial
@@ -96,10 +96,10 @@ export class ResendReceiptUseCase {
     // 6. No informar éxito si falla el envío de correo
     if (!sendResult.success) {
       this.logger.error(
-        `Fallo al enviar correo a ${dto.email} para comprobante ${receipt.receiptCode}`,
+        `Fallo al enviar correo a ${maskedEmail} para comprobante ${receipt.receiptCode}`,
       );
       throw new BadGatewayException(
-        `No se pudo enviar el correo electrónico con el comprobante adjunto a "${dto.email}". ` +
+        `No se pudo enviar el correo electrónico con el comprobante adjunto a "${maskedEmail}". ` +
         `Verifique el estado del servidor de correo.`,
       );
     }

@@ -44,8 +44,10 @@ describe('Códigos QR de viaje — API + Prisma + PostgreSQL temporal', () => {
       qrId: expect.any(String),
       viajeId,
       estado: 'VIGENTE',
-      token: expect.stringMatching(/^qr_trip-qr-ok-01_/),
+      token: expect.stringMatching(/^qr_[0-9a-f]{48}$/),
     });
+    expect(genRes.body.token).not.toContain(viajeId);
+    expect(genRes.body.token).not.toContain('usr-qr-01');
 
     const persisted = await ctx.prisma.qrVerificationToken.findUniqueOrThrow({
       where: { token: genRes.body.token },

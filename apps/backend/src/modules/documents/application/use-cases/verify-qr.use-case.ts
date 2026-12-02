@@ -14,6 +14,7 @@ import {
 import { QrReplacedException } from '../../domain/exceptions/qr-replaced.exception';
 import { CachedQrPayload } from '../types/qr-cache.types';
 import { RedisService } from '../../../../common/redis.service';
+import { maskQrToken } from '../../../../common/privacy-masking.util';
 
 export interface VerifyQrResult {
   valid: boolean;
@@ -135,7 +136,7 @@ export class VerifyQrUseCase {
       }
     }
 
-    this.logger.log(`QR verificado y consumido exitosamente para viaje ${tripId}`);
+    this.logger.log(`QR verificado y consumido exitosamente (token=${maskQrToken(token)})`);
 
     return {
       valid: true,

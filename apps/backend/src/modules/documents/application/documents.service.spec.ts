@@ -173,7 +173,9 @@ describe('DocumentsService - Fachada y Casos de Uso QR (RF-8.3 / RNF-08)', () =>
       const result = await service.generateQr(dto);
 
       expect(result).toBeDefined();
-      expect(result.token).toMatch(/^qr_trip-12345_/);
+      expect(result.token).toMatch(/^qr_[0-9a-f]{48}$/);
+      expect(result.token).not.toContain('trip-12345');
+      expect(result.token).not.toContain('pass-999');
       expect(result.tripId).toBe('trip-12345');
       expect(result.qrDataUrl).toMatch(/^data:image\/png;base64,/);
       expect(result.ttlSeconds).toBe(300);

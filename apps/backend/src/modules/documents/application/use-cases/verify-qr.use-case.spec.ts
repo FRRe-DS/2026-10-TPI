@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { VerifyQrUseCase } from './verify-qr.use-case';
 import { QrTokenRepositoryPort, QrTokenRecord } from '../../domain/ports/qr-token.repository.port';
 import { QrReplacedException } from '../../domain/exceptions/qr-replaced.exception';
@@ -28,10 +29,11 @@ describe('VerifyQrUseCase (Unit Tests)', () => {
     useCase = new VerifyQrUseCase(mockRepo, mockRedis);
   });
 
-  it('debe validar y consumir exitosamente un token válido', async () => {
+  it('debe validar y consumir exitosamente un token válido sin exponer el token completo ni el tripId en logs', async () => {
+    const token = 'qr_0123456789abcdef0123456789abcdef0123456789abcdef';
     const validRecord: QrTokenRecord = {
       id: 'uuid-1',
-      token: 'qr_trip-1_valid',
+      token,
       tripId: 'trip-1',
       passengerId: 'pass-1',
       isUsed: false,
@@ -44,20 +46,30 @@ describe('VerifyQrUseCase (Unit Tests)', () => {
     mockRepo.findByToken.mockResolvedValue(validRecord);
     mockRepo.markAsUsed.mockResolvedValue(true);
 
-    const result = await useCase.execute({
-      token: 'qr_trip-1_valid',
-      tripId: 'trip-1',
-    });
+    const logSpy = jest.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
+    try {
+      const result = await useCase.execute({
+        token,
+        tripId: 'trip-1',
+      });
 
-    expect(result.valid).toBe(true);
-    expect(result.tripId).toBe('trip-1');
-    expect(result.token).toBe('qr_trip-1_valid');
-    expect(mockRepo.markAsUsed).toHaveBeenCalledWith('qr_trip-1_valid', expect.any(Date));
-    expect(mockRedis.getDel).toHaveBeenCalledWith('qr:qr_trip-1_valid');
-    expect(mockRedis.compareAndDel).toHaveBeenCalledWith(
-      'trip:trip-1:active_token',
-      'qr_trip-1_valid',
-    );
+      expect(result.valid).toBe(true);
+      expect(result.tripId).toBe('trip-1');
+      expect(result.token).toBe(token);
+      expect(mockRepo.markAsUsed).toHaveBeenCalledWith(token, expect.any(Date));
+      expect(mockRedis.getDel).toHaveBeenCalledWith(`qr:${token}`);
+      expect(mockRedis.compareAndDel).toHaveBeenCalledWith(
+        'trip:trip-1:active_token',
+        token,
+      );
+
+      const logged = JSON.stringify(logSpy.mock.calls);
+      expect(logged).toContain('qr_***_cdef');
+      expect(logged).not.toContain(token);
+      expect(logged).not.toContain('trip-1');
+    } finally {
+      logSpy.mockRestore();
+    }
   });
 
   it('debe lanzar QrReplacedException si el registro en PostgreSQL tiene replacedAt (incluso sin Redis)', async () => {

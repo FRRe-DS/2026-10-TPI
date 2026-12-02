@@ -4,7 +4,10 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
+import { isEmail } from 'class-validator';
+import { ContactDirectoryService } from './contact-directory.service';
 import {
   EnviarNotificacionUnificadaDto,
   NotificationChannelDto,
@@ -80,6 +83,7 @@ export class NotificationsService {
   constructor(
     private readonly sendNotificationUseCase: SendNotificationUseCase,
     private readonly notificationLogRepository: NotificationLogRepositoryPort,
+    @Optional() private readonly contactDirectory?: ContactDirectoryService,
   ) {}
 
   async registerOrVerifyEvent(
@@ -391,10 +395,25 @@ export class NotificationsService {
       });
     }
 
+    // Si falló por falta de email y la agenda de M8 ya conoce uno para ese usuario
+    // (informado después por un evento o por su propio token), se reintenta por EMAIL.
+    let channel = log.channel as NotificationChannelDto;
+    let recipient = log.recipient;
+    const hasValidEmail = channel === NotificationChannelDto.EMAIL && isEmail(recipient ?? '');
+    const failedForMissingEmail =
+      channel === NotificationChannelDto.EMAIL || /email/i.test(log.lastError ?? '');
+    if (!hasValidEmail && failedForMissingEmail && log.recipientUserId && this.contactDirectory) {
+      const knownEmail = await this.contactDirectory.findEmail(log.recipientUserId);
+      if (knownEmail) {
+        channel = NotificationChannelDto.EMAIL;
+        recipient = knownEmail;
+      }
+    }
+
     const result = await this.send(
       {
-        channel: log.channel as NotificationChannelDto,
-        recipient: log.recipient,
+        channel,
+        recipient,
         ...(log.recipientUserId
           ? { recipientUserId: log.recipientUserId }
           : {}),

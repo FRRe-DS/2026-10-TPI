@@ -49,6 +49,20 @@ model NotificationLog {
   @@index([referenceId])
 }
 
+/// Agenda de contactos propia de M8 (RF-8.1, RF-8.2, RNF-19).
+/// Solo guarda el último contacto que el propio ecosistema le informó a M8: el email de un
+/// destinatario en el cuerpo de un evento, o el claim `email` del token del propio usuario.
+/// M8 no consulta a otros módulos ni lee sus bases para completarla.
+model UserContact {
+  userId    String   @id
+  role      String?
+  email     String?
+  phone     String?
+  source    String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
 model ProcessedEvent {
   eventId     String   @id
   payloadHash String

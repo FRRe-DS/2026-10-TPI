@@ -50,7 +50,9 @@ Recorre RF-8.1 a RF-8.8 y termina con `Resultado: N PASS, 0 FAIL`. Cubre:
 - **Tickets (RF-8.7):** creación con autor tomado del JWT, idempotencia, 403 para OPERADOR, transiciones válidas e ilegales e historial.
 - **Notificaciones (RF-8.1, RF-8.2, RF-8.6):** de viaje y de reserva, sin duplicados ante el mismo `eventoId`, con el email en Mailpit y los intentos registrados.
 - **Comprobantes (RF-8.4, RF-8.5):** `PAGO_CAPTURADO` genera el comprobante, se descarga el PDF y se reenvía por email.
-- **Consumo asíncrono (RF-8.8):** evento nativo `DriverArrived` de M6 publicado en `m6.events`, que M8 consume y registra para CLIENTE y CONDUCTOR.
+- **Consumo asíncrono (RF-8.8):** evento nativo `DriverArrived` de M6 publicado en `m6.events`, que M8 consume y registra para CLIENTE y CONDUCTOR. Si M8 no conoce el contacto de esos usuarios, el aviso queda `FALLIDA` con su motivo.
+- **Agenda de contactos:** M5 informa el email del cliente y el conductor lo informa con su propio token. Después, M6 y M7 mandan solo `usuarioId` y `rol`, y los avisos y el comprobante salen igual al email conocido. Las cuentas de servicio usan los roles del realm de la cátedra (`solicitud-be`, `tarifas-be`).
+- **Reintento con contacto conocido (RF-8.6):** una notificación `FALLIDA` por falta de email se reenvía cuando M8 ya conoce el contacto.
 
 Para correrlo con tokens reales de Keycloak en vez del proveedor local, definí `M8_TOKEN_SERVICIO`, `M8_TOKEN_OPERADOR` y `M8_TOKEN_CLIENTE`.
 

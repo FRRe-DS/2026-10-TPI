@@ -3,6 +3,7 @@ import { BadRequestException, UnprocessableEntityException } from '@nestjs/commo
 import { EventsController, EventoEntradaDto } from './events.controller';
 import { NotificationsService } from '../notifications/application/notifications.service';
 import { IssueReceiptUseCase } from '../documents/application/use-cases/issue-receipt.use-case';
+import { ContactDirectoryService } from '../notifications/application/contact-directory.service';
 
 describe('EventsController (POST /api/v1/eventos - RF-8.1, RF-8.2, RF-8.4, RF-8.8)', () => {
   let controller: EventsController;
@@ -448,5 +449,90 @@ describe('EventsController (POST /api/v1/eventos - RF-8.1, RF-8.2, RF-8.4, RF-8.
       }),
       eventoId,
     );
+  });
+
+  describe('Agenda de contactos de M8 (M6/M7 informan solo usuarioId y rol)', () => {
+    const CLIENTE_ID = 'c1e00000-0000-4000-8000-000000000001';
+    let agendaController: EventsController;
+
+    beforeEach(async () => {
+      const contacts = new Map<string, any>();
+      const repo = {
+        upsert: jest.fn(async (c: any) => {
+          contacts.set(c.userId, { ...(contacts.get(c.userId) ?? {}), ...c });
+        }),
+        findByUserId: jest.fn(async (id: string) => contacts.get(id) ?? null),
+      };
+      const module: TestingModule = await Test.createTestingModule({
+        controllers: [EventsController],
+        providers: [
+          { provide: NotificationsService, useValue: notificationsService },
+          { provide: IssueReceiptUseCase, useValue: issueReceiptUseCase },
+          { provide: ContactDirectoryService, useValue: new ContactDirectoryService(repo as any) },
+        ],
+      }).compile();
+      agendaController = module.get<EventsController>(EventsController);
+    });
+
+    it('usa el email que M5 informó en VIAJE_SOLICITADO para un aviso posterior de M6 sin email', async () => {
+      await agendaController.recibirEvento({
+        eventoId: '11111111-1111-4111-8111-111111111111',
+        tipo: 'VIAJE_SOLICITADO',
+        origen: 'M5',
+        ocurridoEn: '2026-12-03T10:00:00.000Z',
+        viajeId: '22222222-2222-4222-8222-222222222222',
+        destinatarios: [{ usuarioId: CLIENTE_ID, rol: 'CLIENTE', email: 'cliente1@ejemplo.test' }],
+      } as EventoEntradaDto);
+
+      notificationsService.send.mockClear();
+      const arribo = {
+        eventoId: '33333333-3333-4333-8333-333333333333',
+        tipo: 'VIAJE_ARRIBO_CONDUCTOR',
+        origen: 'M6',
+        ocurridoEn: '2026-12-03T10:05:00.000Z',
+        viajeId: '22222222-2222-4222-8222-222222222222',
+        destinatarios: [{ usuarioId: CLIENTE_ID, rol: 'CLIENTE' }],
+      } as EventoEntradaDto;
+      await agendaController.recibirEvento(arribo);
+
+      expect(notificationsService.send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          channel: 'EMAIL',
+          recipient: 'cliente1@ejemplo.test',
+          recipientUserId: CLIENTE_ID,
+        }),
+        arribo.eventoId,
+      );
+      expect(notificationsService.send.mock.calls[0][0].failureReason).toBeUndefined();
+
+      // Repetir el mismo evento (mismo cuerpo, sin email) sigue siendo idempotente: no hay 422
+      notificationsService.send.mockClear();
+      await expect(
+        agendaController.recibirEvento({
+          ...arribo,
+          destinatarios: [{ usuarioId: CLIENTE_ID, rol: 'CLIENTE' }],
+        } as EventoEntradaDto),
+      ).resolves.toMatchObject({ eventoId: arribo.eventoId });
+      expect(notificationsService.send).not.toHaveBeenCalled();
+    });
+
+    it('sin contacto conocido el aviso queda FALLIDA con el motivo del contrato', async () => {
+      await agendaController.recibirEvento({
+        eventoId: '44444444-4444-4444-8444-444444444444',
+        tipo: 'VIAJE_ARRIBO_CONDUCTOR',
+        origen: 'M6',
+        ocurridoEn: '2026-12-03T10:05:00.000Z',
+        viajeId: '55555555-5555-4555-8555-555555555555',
+        destinatarios: [{ usuarioId: 'desconocido-1', rol: 'CLIENTE' }],
+      } as EventoEntradaDto);
+
+      expect(notificationsService.send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          recipient: 'desconocido-1',
+          failureReason: expect.stringContaining('no informó'),
+        }),
+        '44444444-4444-4444-8444-444444444444',
+      );
+    });
   });
 });

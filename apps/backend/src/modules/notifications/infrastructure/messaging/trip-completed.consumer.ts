@@ -31,6 +31,7 @@ import {
 } from '../../application/notification-channel.resolver';
 import { IssueReceiptUseCase } from '../../../documents/application/use-cases/issue-receipt.use-case';
 import { evaluateEventReceiptEligibility } from '../../../documents/application/receipt-policy.util';
+import { ContactDirectoryService } from '../../application/contact-directory.service';
 import {
   isM6NativeEventCandidate,
   mapM6EventEnvelope,
@@ -85,6 +86,7 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
   constructor(
     private readonly notificationsService: NotificationsService,
     @Optional() private readonly issueReceiptUseCase?: IssueReceiptUseCase,
+    @Optional() private readonly contactDirectory?: ContactDirectoryService,
   ) {}
 
   async onModuleInit(): Promise<void> {
@@ -970,6 +972,15 @@ export class TripCompletedConsumer implements OnModuleInit, OnModuleDestroy {
           );
           return;
         }
+      }
+
+      // Agenda de contactos de M8: completar el email de los destinatarios que llegan solo con
+      // usuarioId y rol (eventos nativos de M6, M7). Después del hash de idempotencia.
+      if (this.contactDirectory) {
+        event = {
+          ...event,
+          destinatarios: await this.contactDirectory.completeRecipients(event.destinatarios),
+        };
       }
 
       const receiptEligibility = evaluateEventReceiptEligibility(

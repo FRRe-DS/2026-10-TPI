@@ -19,7 +19,8 @@ export interface CreateNotificationLog {
 export type UpdateNotificationLog = Pick<
   CreateNotificationLog,
   'status' | 'retryCount' | 'lastError'
->;
+> &
+  Partial<Pick<CreateNotificationLog, 'channel' | 'recipient'>>;
 
 export interface NotificationLogRecord extends CreateNotificationLog {
   id: string;

@@ -8,7 +8,7 @@ import {
   Post,
 } from '@nestjs/common';
 import { ApiOperation, ApiPropertyOptional, ApiResponse, ApiTags } from '@nestjs/swagger';
-import { IsArray, IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
+import { IsArray, IsEmail, IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
 import { Public } from './auth.decorators';
 import { DevTokenProviderService } from './dev-token-provider.service';
 
@@ -34,6 +34,14 @@ export class IssueDevTokenDto {
   @IsString({ each: true })
   @IsOptional()
   roles?: string[];
+
+  @ApiPropertyOptional({
+    example: 'cliente1@ejemplo.test',
+    description: 'Claim `email` del token (simula el email que informa Keycloak/M1).',
+  })
+  @IsEmail()
+  @IsOptional()
+  email?: string;
 
   @ApiPropertyOptional({ example: 900, minimum: 30, maximum: 3600 })
   @IsInt()

@@ -83,6 +83,13 @@ export class ResendReceiptUseCase {
     });
 
     const attachmentFilename = `comprobante-${receipt.receiptCode}.pdf`;
+    // Contrato de M8: el reenvío envía el enlace de descarga. Además se adjunta el PDF.
+    // El enlace solo lleva el identificador opaco del comprobante (RNF-19) y exige sesión.
+    const publicBaseUrl = (process.env.M8_PUBLIC_BASE_URL || 'http://localhost:3000').replace(
+      /\/+$/,
+      '',
+    );
+    const downloadUrl = `${publicBaseUrl}/api/v1/comprobantes/${encodeURIComponent(receipt.id)}/pdf`;
     const maskedEmail = maskEmail(dto.email);
 
     this.logger.log(
@@ -97,7 +104,8 @@ export class ResendReceiptUseCase {
       content:
         `Estimado/a, adjuntamos su comprobante oficial correspondiente al viaje ` +
         `#${receipt.tripId} (${receipt.receiptCode}). ` +
-        `Total abonado: ${receipt.currency} ${receipt.amount.toFixed(2)}.`,
+        `Total abonado: ${receipt.currency} ${receipt.amount.toFixed(2)}. ` +
+        `También puede descargarlo, iniciando sesión, desde: ${downloadUrl}`,
       referenceId: receipt.tripId,
       referenceType: 'TRIP',
       attachments: [

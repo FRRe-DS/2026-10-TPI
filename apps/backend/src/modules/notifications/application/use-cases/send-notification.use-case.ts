@@ -247,6 +247,11 @@ export class SendNotificationUseCase {
             status,
             retryCount: existingLog.retryCount + retryCount + 1,
             lastError: errorMessage,
+            // Un reintento puede usar un contacto que M8 conoció después (agenda de contactos)
+            ...(existingLog.recipient !== dto.recipient ||
+            existingLog.channel !== (dto.channel as any)
+              ? { channel: dto.channel as any, recipient: dto.recipient }
+              : {}),
           })
         : await this.notificationLogRepository.create({
             eventId: eventId || null,

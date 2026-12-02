@@ -23,6 +23,7 @@ import { HealthController } from '../../modules/health/health.controller';
 import {
   DevAuthController,
   DevTokenProviderService,
+  extractEmailFromVerifiedPayload,
   extractRolesFromVerifiedPayload,
   JwtAuthGuard,
   JwtAuthService,
@@ -704,5 +705,74 @@ describe('Autenticación JWT criptográfica con JWKS y RBAC (Keycloak + Contrato
         roles: ['SERVICIO'],
       });
     });
+  });
+});
+
+describe('Roles de servicio del realm de la cátedra y claim email', () => {
+  it('eleva a SERVICIO los roles *-be de los módulos que le avisan a M8 (M5, M6, M7, M9)', () => {
+    for (const role of ['solicitud-be', 'viajes-be', 'tarifas-be', 'reservas-be']) {
+      const roles = extractRolesFromVerifiedPayload({ realm_access: { roles: [role] } });
+      expect(roles).toEqual([role.toUpperCase(), 'SERVICIO']);
+    }
+  });
+
+  it('no eleva a SERVICIO los roles *-be de módulos que no le avisan a M8', () => {
+    for (const role of ['clientes-be', 'conductores-be', 'ubicacion-be']) {
+      expect(extractRolesFromVerifiedPayload({ realm_access: { roles: [role] } })).toEqual([
+        role.toUpperCase(),
+      ]);
+    }
+  });
+
+  it('respeta una lista de alias configurada (vacía = ninguno)', () => {
+    expect(
+      extractRolesFromVerifiedPayload({ realm_access: { roles: ['viajes-be'] } }, [], []),
+    ).toEqual(['VIAJES-BE']);
+  });
+
+  it('no duplica SERVICIO cuando el realm ya lo asigna (realm del Grupo 12)', () => {
+    expect(
+      extractRolesFromVerifiedPayload({ realm_access: { roles: ['viajes-be', 'SERVICIO'] } }),
+    ).toEqual(['VIAJES-BE', 'SERVICIO']);
+  });
+
+  it('el token de desarrollo con rol viajes-be se verifica con rol principal SERVICIO y lleva el email', async () => {
+    const previous = { ...process.env };
+    process.env.AUTH_DEV_TOKEN_PROVIDER_ENABLED = 'true';
+    process.env.NODE_ENV = 'test';
+    delete process.env.AUTH_JWKS_URI;
+    try {
+      const provider = new DevTokenProviderService();
+      const service = new JwtAuthService(provider);
+      const svc = provider.issueToken({ role: 'viajes-be', sub: 'grupo-12' });
+      await expect(service.verifyToken(svc.access_token)).resolves.toMatchObject({
+        sub: 'grupo-12',
+        rol: 'SERVICIO',
+        roles: ['VIAJES-BE', 'SERVICIO'],
+      });
+
+      const cliente = provider.issueToken({
+        role: 'CLIENTE',
+        sub: 'c1e00000-0000-4000-8000-000000000001',
+        email: 'cliente1@ejemplo.test',
+      });
+      await expect(service.verifyToken(cliente.access_token)).resolves.toMatchObject({
+        rol: 'CLIENTE',
+        email: 'cliente1@ejemplo.test',
+      });
+    } finally {
+      process.env = previous;
+    }
+  });
+
+  it('extractEmailFromVerifiedPayload solo acepta emails plausibles y no marcados como no verificados', () => {
+    expect(extractEmailFromVerifiedPayload({ email: ' cliente1@ejemplo.test ' })).toBe(
+      'cliente1@ejemplo.test',
+    );
+    expect(
+      extractEmailFromVerifiedPayload({ email: 'cliente1@ejemplo.test', email_verified: false }),
+    ).toBeUndefined();
+    expect(extractEmailFromVerifiedPayload({ email: 'sin-arroba' })).toBeUndefined();
+    expect(extractEmailFromVerifiedPayload({})).toBeUndefined();
   });
 });

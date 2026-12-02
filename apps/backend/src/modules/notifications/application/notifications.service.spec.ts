@@ -148,4 +148,71 @@ describe('NotificationsService', () => {
     expect(result.status).toBe('FAILED');
     expect(result.success).toBe(false);
   });
+
+  it('el reintento manual usa el email que la agenda conoció después de la falla', async () => {
+    const contactDirectory = { findEmail: jest.fn().mockResolvedValue('cliente1@ejemplo.test') };
+    service = new NotificationsService(useCaseMock, repoMock, contactDirectory as any);
+    const log = {
+      id: 'notification-2',
+      eventId: 'evt-1',
+      recipientUserId: 'c1e00000-0000-4000-8000-000000000001',
+      channel: NotificationChannelDto.EMAIL,
+      recipient: 'c1e00000-0000-4000-8000-000000000001',
+      subject: 'El conductor llegó',
+      content: 'Tu conductor llegó al punto de encuentro.',
+      status: 'FAILED' as const,
+      retryCount: 0,
+      lastError:
+        'No existe un medio de entrega disponible: el destinatario no informó una dirección de email válida.',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    repoMock.findMany.mockResolvedValueOnce([log]);
+
+    await service.retry(log.id);
+
+    expect(contactDirectory.findEmail).toHaveBeenCalledWith(log.recipientUserId);
+    expect(useCaseMock.execute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        channel: NotificationChannelDto.EMAIL,
+        recipient: 'cliente1@ejemplo.test',
+        recipientUserId: log.recipientUserId,
+      }),
+      'evt-1',
+      true,
+      false,
+      true,
+    );
+  });
+
+  it('el reintento manual no cambia a EMAIL una notificación que falló sólo por canal PUSH preferido', async () => {
+    const contactDirectory = { findEmail: jest.fn().mockResolvedValue('cliente1@ejemplo.test') };
+    service = new NotificationsService(useCaseMock, repoMock, contactDirectory as any);
+    const log = {
+      id: 'notification-3',
+      eventId: 'evt-2',
+      recipientUserId: 'usr-push',
+      channel: NotificationChannelDto.PUSH,
+      recipient: 'usr-push',
+      subject: 'Aviso',
+      content: 'Aviso',
+      status: 'FAILED' as const,
+      retryCount: 0,
+      lastError: 'No hay un proveedor configurado para el canal PUSH.',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    repoMock.findMany.mockResolvedValueOnce([log]);
+
+    await service.retry(log.id);
+
+    expect(contactDirectory.findEmail).not.toHaveBeenCalled();
+    expect(useCaseMock.execute).toHaveBeenCalledWith(
+      expect.objectContaining({ channel: NotificationChannelDto.PUSH, recipient: 'usr-push' }),
+      'evt-2',
+      true,
+      false,
+      true,
+    );
+  });
 });

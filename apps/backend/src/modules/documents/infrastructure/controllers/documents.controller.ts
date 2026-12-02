@@ -27,6 +27,7 @@ import {
 } from '@nestjs/swagger';
 import { DocumentsService } from '../../application/documents.service';
 import { QrReplacedException } from '../../domain/exceptions/qr-replaced.exception';
+import { ContactDirectoryService } from '../../../notifications/application/contact-directory.service';
 import {
   GenerateQrDto,
   VerifyQrDto,
@@ -74,6 +75,7 @@ export class DocumentsController {
     private readonly generateReceiptPdfUseCase: GenerateReceiptPdfUseCase,
     private readonly registerReceiptUseCase: RegisterReceiptUseCase,
     @Optional() private readonly redis?: RedisService,
+    @Optional() private readonly contactDirectory?: ContactDirectoryService,
   ) {}
 
   // ─── QR (Rutas Originales G10) ─────────────────────────────────────────────
@@ -624,10 +626,14 @@ export class DocumentsController {
       });
     }
 
+    // "Contacto registrado del cliente": el último que M8 conoce en su agenda (informado por un
+    // evento o por el token del propio cliente); si no conoce ninguno, el guardado en el comprobante.
+    const agendaEmail = await this.contactDirectory?.findEmail(found.passengerId);
+    const registeredEmail = agendaEmail ?? found.passengerEmail;
     if (
-      !found.passengerEmail ||
-      !isEmail(found.passengerEmail) ||
-      isSyntheticEmail(found.passengerEmail)
+      !registeredEmail ||
+      !isEmail(registeredEmail) ||
+      isSyntheticEmail(registeredEmail)
     ) {
       throw new UnprocessableEntityException({
         type: '/errores/contacto-no-disponible',
@@ -640,7 +646,7 @@ export class DocumentsController {
     // dirección indicada en la solicitud.
     const result = await this.documentsService.resendReceipt({
       tripId: found.tripId,
-      email: found.passengerEmail,
+      email: registeredEmail,
     });
 
     const response = {

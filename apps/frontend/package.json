@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
-    "test": "node -e \"const fs=require('fs');fs.rmSync('.test-dist',{recursive:true,force:true});\" && tsc -p tsconfig.test.json && node -e \"const fs=require('fs');fs.writeFileSync('.test-dist/package.json',JSON.stringify({type:'commonjs'}));\" && node --test .test-dist/*.test.js .test-dist/**/*.test.js && node -e \"const fs=require('fs');fs.rmSync('.test-dist',{recursive:true,force:true});\"",
+    "test": "node -e \"require('fs').rmSync('.test-dist',{recursive:true,force:true})\" && tsc -p tsconfig.test.json && node scripts/run-node-tests.cjs",
     "preview": "vite preview"
   },
   "dependencies": {

@@ -2,7 +2,11 @@ export type TicketStatus = 'ABIERTO' | 'EN_REVISION' | 'RESUELTO' | 'CERRADO';
 
 export type TicketStatusFilter = 'TODOS' | 'ABIERTO' | 'EN_REVISION' | 'RESUELTO' | 'CERRADO';
 
-export type TicketReferenceType = 'VIAJE' | 'RESERVA' | 'PAGO' | 'OTRO';
+/** Enum oficial `TipoReferenciaTicket` del contrato OpenAPI. */
+export type TicketReferenceType = 'VIAJE' | 'RESERVA' | 'PAGO';
+
+/** Rol con el que se registra un ticket (POST /api/v1/tickets exige CLIENTE o CONDUCTOR). */
+export type TicketCreatorRole = 'CLIENTE' | 'CONDUCTOR';
 
 export interface TicketReference {
   tipo: TicketReferenceType | string;
@@ -40,7 +44,7 @@ export interface UnifiedTicket {
 }
 
 export interface TicketHistoryEntry {
-  estadoAnterior: string;
+  estadoAnterior?: string;
   estadoNuevo: string;
   actorId: string;
   motivo?: string;

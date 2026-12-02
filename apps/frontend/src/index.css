@@ -2,6 +2,29 @@
 @tailwind components;
 @tailwind utilities;
 
+/*
+ * Reset mínimo equivalente al preflight de Tailwind v3 (desactivado en
+ * tailwind.config.js para no romper los estilos propios de index.css):
+ * sin él, `border`, `border-b` y `divide-y` sólo fijan border-width y los
+ * bordes quedan invisibles, y los <button> heredan el estilo nativo.
+ */
+@layer base {
+  *,
+  ::before,
+  ::after {
+    border-width: 0;
+    border-style: solid;
+  }
+
+  button {
+    background-color: transparent;
+    background-image: none;
+    cursor: pointer;
+    font: inherit;
+    color: inherit;
+  }
+}
+
 :root {
   --font-heading: 'Outfit', sans-serif;
   --font-body: 'Plus Jakarta Sans', sans-serif;

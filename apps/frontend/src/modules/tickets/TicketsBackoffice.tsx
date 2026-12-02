@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   CheckCircle,
   AlertTriangle,
@@ -27,6 +27,9 @@ interface TicketsBackofficeProps {
   apiBase: string;
 }
 
+/** Espera tras la última tecla antes de consultar por referencia. */
+const REFERENCE_SEARCH_DEBOUNCE_MS = 350;
+
 export const TicketsBackoffice: React.FC<TicketsBackofficeProps> = ({ apiBase }) => {
   // Estado de los filtros y paginación
   const [filters, setFilters] = useState<TicketFilterState>({
@@ -35,6 +38,9 @@ export const TicketsBackoffice: React.FC<TicketsBackofficeProps> = ({ apiBase })
     page: 0,
     size: 10,
   });
+
+  // Texto tipeado en el buscador; se aplica a `filters` con debounce.
+  const [referenciaInput, setReferenciaInput] = useState<string>('');
 
   // Estado de la lista
   const [tickets, setTickets] = useState<UnifiedTicket[]>([]);
@@ -60,19 +66,30 @@ export const TicketsBackoffice: React.FC<TicketsBackofficeProps> = ({ apiBase })
     }
   }, [toast]);
 
-  // Carga de tickets
+  const listControllerRef = useRef<AbortController | null>(null);
+  const detailControllerRef = useRef<AbortController | null>(null);
+
+  // Carga de tickets: cada consulta cancela la anterior para que una respuesta
+  // fuera de orden no pise los resultados más recientes.
   const fetchTicketList = useCallback(async () => {
+    listControllerRef.current?.abort();
+    const controller = new AbortController();
+    listControllerRef.current = controller;
     setLoading(true);
     try {
-      const res = await listTickets(apiBase, filters);
+      const res = await listTickets(apiBase, filters, controller.signal);
+      if (controller.signal.aborted) return;
       setTickets(res.items || []);
       setTotalElementos(res.totalElementos ?? 0);
       setTotalPaginas(Math.max(1, res.totalPaginas ?? 1));
     } catch (err) {
+      if (controller.signal.aborted) return;
       const msg = err instanceof TicketApiError ? err.message : 'Error al conectar con el servicio de tickets';
       setToast({ type: 'error', message: msg });
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+      }
     }
   }, [apiBase, filters]);
 
@@ -80,12 +97,42 @@ export const TicketsBackoffice: React.FC<TicketsBackofficeProps> = ({ apiBase })
     fetchTicketList();
   }, [fetchTicketList]);
 
-  // Manejo de cambio de filtros
+  // Al desmontar se cancelan las consultas en vuelo.
+  useEffect(
+    () => () => {
+      listControllerRef.current?.abort();
+      detailControllerRef.current?.abort();
+    },
+    [],
+  );
+
+  // Debounce del buscador por referencia.
+  useEffect(() => {
+    const normalized = referenciaInput.trim();
+    if (normalized === filters.referenciaId.trim()) return;
+    const timer = window.setTimeout(() => {
+      setFilters((prev) => ({ ...prev, referenciaId: normalized, page: 0 }));
+    }, REFERENCE_SEARCH_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [referenciaInput, filters.referenciaId]);
+
+  // Manejo de cambio de filtros: el texto de referencia pasa por el debounce,
+  // salvo cuando se vacía (limpiar aplica de inmediato).
   const handleFilterChange = (partial: Partial<TicketFilterState>) => {
+    const { referenciaId, ...rest } = partial;
+    const next: Partial<TicketFilterState> = { ...rest };
+    if (referenciaId !== undefined) {
+      setReferenciaInput(referenciaId);
+      if (referenciaId.trim() === '') {
+        next.referenciaId = '';
+      }
+    }
+    const changesFilters = Object.keys(next).some((key) => key !== 'page');
+    if (!changesFilters) return;
     setFilters((prev) => ({
       ...prev,
-      ...partial,
-      page: partial.page ?? 0,
+      ...next,
+      page: next.page ?? 0,
     }));
   };
 
@@ -100,12 +147,17 @@ export const TicketsBackoffice: React.FC<TicketsBackofficeProps> = ({ apiBase })
   const handleViewDetail = async (ticket: UnifiedTicket) => {
     setSelectedTicketForDetail(ticket);
     setIsDetailOpen(true);
-    // Refrescar detalle en segundo plano para asegurar consistencia
+    // Refrescar detalle en segundo plano; si el operador abre otro ticket, se cancela este.
+    detailControllerRef.current?.abort();
+    const controller = new AbortController();
+    detailControllerRef.current = controller;
     try {
-      const fresh = await getTicketDetail(apiBase, ticket.ticketId || ticket.id);
-      setSelectedTicketForDetail(fresh);
+      const fresh = await getTicketDetail(apiBase, ticket.ticketId || ticket.id, controller.signal);
+      if (!controller.signal.aborted) {
+        setSelectedTicketForDetail(fresh);
+      }
     } catch {
-      // Si falla el detalle individual, mantenemos el del listado
+      // Si falla (o se canceló) el detalle individual, mantenemos el del listado
     }
   };
 
@@ -145,7 +197,7 @@ export const TicketsBackoffice: React.FC<TicketsBackofficeProps> = ({ apiBase })
     fetchTicketList();
   };
 
-  // Métricas rápidas de tickets cargados
+  // Métricas rápidas: cuentan sólo los tickets de la página visible (con los filtros aplicados).
   const countAbiertos = tickets.filter((t) => normalizeStatus(t.estado || t.status) === 'ABIERTO').length;
   const countRevision = tickets.filter((t) => normalizeStatus(t.estado || t.status) === 'EN_REVISION').length;
   const countResueltos = tickets.filter((t) => normalizeStatus(t.estado || t.status) === 'RESUELTO').length;
@@ -183,6 +235,9 @@ export const TicketsBackoffice: React.FC<TicketsBackofficeProps> = ({ apiBase })
       )}
 
       {/* ─── TARJETAS DE RESUMEN OPERATIVO ───────────────────────────────── */}
+      <p className="text-[11px] text-slate-400 -mb-3">
+        Resumen de la página actual ({tickets.length} de {totalElementos} tickets con los filtros aplicados).
+      </p>
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="bg-slate-900/60 backdrop-blur-md border border-white/10 rounded-2xl p-4 shadow-lg flex items-center justify-between">
           <div>
@@ -227,7 +282,7 @@ export const TicketsBackoffice: React.FC<TicketsBackofficeProps> = ({ apiBase })
 
       {/* ─── FILTROS Y CONTROLES ────────────────────────────────────────── */}
       <TicketFilters
-        filters={filters}
+        filters={{ ...filters, referenciaId: referenciaInput }}
         onChange={handleFilterChange}
         onRefresh={fetchTicketList}
         loading={loading}

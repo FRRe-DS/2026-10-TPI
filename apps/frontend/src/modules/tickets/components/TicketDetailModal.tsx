@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   X,
   Copy,
@@ -35,6 +35,11 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
   apiBase,
 }) => {
   const [copiedCode, setCopiedCode] = useState(false);
+  const [copyError, setCopyError] = useState(false);
+  const copyTimerRef = useRef<number | undefined>(undefined);
+
+  // Limpia el temporizador de "copiado" al desmontar el modal.
+  useEffect(() => () => window.clearTimeout(copyTimerRef.current), []);
 
   // Close on Escape key
   useEffect(() => {
@@ -55,11 +60,21 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
 
   const handleCopyCode = async () => {
     const code = ticket.codigoTicket || ticket.ticketNumber;
-    if (code) {
+    if (!code) return;
+    window.clearTimeout(copyTimerRef.current);
+    try {
+      // navigator.clipboard sólo existe en contextos seguros (HTTPS o localhost).
       await navigator.clipboard.writeText(code);
+      setCopyError(false);
       setCopiedCode(true);
-      setTimeout(() => setCopiedCode(false), 2000);
+    } catch {
+      setCopiedCode(false);
+      setCopyError(true);
     }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedCode(false);
+      setCopyError(false);
+    }, 2000);
   };
 
   return (
@@ -95,6 +110,10 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
                 >
                   {copiedCode ? <Check size={13} className="text-emerald-400" /> : <Copy size={13} />}
                 </button>
+                <span role="status" aria-live="polite" className="text-[11px]">
+                  {copiedCode && <span className="text-emerald-400">Copiado</span>}
+                  {copyError && <span className="text-amber-400">No se pudo copiar</span>}
+                </span>
               </div>
               <p className="text-xs text-slate-400 font-mono truncate max-w-xs sm:max-w-md">
                 ID: {ticket.ticketId || ticket.id}

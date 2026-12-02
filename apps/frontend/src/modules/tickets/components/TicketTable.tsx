@@ -147,6 +147,8 @@ export const TicketTable: React.FC<TicketTableProps> = ({
                         <button
                           type="button"
                           onClick={() => onManageStatus(t)}
+                          disabled={isClosed}
+                          aria-disabled={isClosed}
                           title={isClosed ? 'Ticket cerrado (solo lectura)' : 'Gestionar estado / responder'}
                           aria-label={`Gestionar ticket ${t.codigoTicket || t.ticketNumber}`}
                           className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
@@ -245,6 +247,8 @@ export const TicketTable: React.FC<TicketTableProps> = ({
                     <button
                       type="button"
                       onClick={() => onManageStatus(t)}
+                      disabled={isClosed}
+                      aria-disabled={isClosed}
                       aria-label={`Gestionar ${t.codigoTicket || t.ticketNumber}`}
                       className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
                         isClosed

@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import {
   Clock,
   ArrowRight,
@@ -29,23 +29,36 @@ export const TicketHistoryTimeline: React.FC<TicketHistoryTimelineProps> = ({
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
+  const controllerRef = useRef<AbortController | null>(null);
+
+  // Cancela la consulta anterior para que una respuesta tardía de otro ticket no pise la actual.
   const fetchHistory = useCallback(async () => {
     if (!ticketId) return;
+    controllerRef.current?.abort();
+    const controller = new AbortController();
+    controllerRef.current = controller;
     setLoading(true);
     setError(null);
     try {
-      const res = await getTicketHistory(apiBase, ticketId);
-      setHistory(res.items || []);
+      const res = await getTicketHistory(apiBase, ticketId, 0, 50, controller.signal);
+      if (!controller.signal.aborted) {
+        setHistory(res.items || []);
+      }
     } catch (err) {
+      if (controller.signal.aborted) return;
       const msg = err instanceof Error ? err.message : 'Error al cargar el historial forense';
       setError(msg);
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+      }
     }
   }, [apiBase, ticketId]);
 
   useEffect(() => {
+    setHistory([]);
     fetchHistory();
+    return () => controllerRef.current?.abort();
   }, [fetchHistory]);
 
   const renderStatusIcon = (estadoNuevo: string) => {
@@ -114,11 +127,14 @@ export const TicketHistoryTimeline: React.FC<TicketHistoryTimelineProps> = ({
       {!loading && !error && history.length > 0 && (
         <div className="relative pl-6 space-y-6 before:absolute before:left-2.5 before:top-2 before:bottom-2 before:w-0.5 before:bg-slate-800">
           {history.map((entry, idx) => {
-            const configPrev = getStatusBadgeConfig(entry.estadoAnterior);
+            // `estadoAnterior` es opcional en el contrato (no existe en la creación del ticket).
+            const configPrev = entry.estadoAnterior
+              ? getStatusBadgeConfig(entry.estadoAnterior)
+              : { bg: 'bg-indigo-500/10', text: 'text-indigo-300', border: 'border-indigo-500/30', label: 'Creación' };
             const configNext = getStatusBadgeConfig(entry.estadoNuevo);
 
             return (
-              <div key={idx} className="relative group">
+              <div key={`${entry.cambiadoEn}-${entry.estadoNuevo}-${idx}`} className="relative group">
                 {/* Punto indicador */}
                 <div className="absolute -left-[19px] top-1.5 w-4 h-4 rounded-full bg-slate-900 border-2 border-indigo-500 flex items-center justify-center">
                   <div className="w-1.5 h-1.5 rounded-full bg-indigo-400" />

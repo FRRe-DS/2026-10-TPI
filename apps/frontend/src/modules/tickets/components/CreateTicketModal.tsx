@@ -1,7 +1,23 @@
 import React, { useState, useEffect } from 'react';
 import { X, Send, AlertTriangle, LifeBuoy } from 'lucide-react';
-import { createTicket, TicketApiError } from '../ticketService';
-import type { UnifiedTicket } from '../types';
+import {
+  createTicket,
+  createTicketIdempotencyKey,
+  TicketApiError,
+  TICKET_DESCRIPTION_MAX_LENGTH,
+  TICKET_TITLE_MAX_LENGTH,
+} from '../ticketService';
+import type { TicketCreatorRole, TicketReferenceType, UnifiedTicket } from '../types';
+
+/** Usuarios de desarrollo alineados con el realm de Keycloak del consorcio (M6 / Grupo 12). */
+const DEFAULT_USER_BY_ROLE: Record<TicketCreatorRole, string> = {
+  CLIENTE: 'c1e00000-0000-4000-8000-000000000001',
+  CONDUCTOR: 'c0d00000-0000-4000-8000-000000000001',
+};
+
+const fieldClass =
+  'w-full bg-slate-950/80 border border-white/10 text-slate-200 text-xs sm:text-sm rounded-xl px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500/50 focus:border-indigo-500 placeholder-slate-500';
+const labelClass = 'block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5';
 
 interface CreateTicketModalProps {
   isOpen: boolean;
@@ -16,20 +32,26 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
   onSuccess,
   apiBase,
 }) => {
-  const [referenciaTipo, setReferenciaTipo] = useState<string>('VIAJE');
+  const [referenciaTipo, setReferenciaTipo] = useState<TicketReferenceType>('VIAJE');
   const [referenciaId, setReferenciaId] = useState<string>('');
   const [titulo, setTitulo] = useState<string>('');
   const [descripcion, setDescripcion] = useState<string>('');
-  const [usuarioId, setUsuarioId] = useState<string>('pasajero@movilidad.com');
+  const [rol, setRol] = useState<TicketCreatorRole>('CLIENTE');
+  const [usuarioId, setUsuarioId] = useState<string>(DEFAULT_USER_BY_ROLE.CLIENTE);
+  // Se conserva entre reintentos del mismo formulario y se renueva al abrirlo.
+  const [idempotencyKey, setIdempotencyKey] = useState<string>(() => createTicketIdempotencyKey());
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   useEffect(() => {
     if (isOpen) {
       setReferenciaTipo('VIAJE');
-      setReferenciaId(`trip-demo-${Math.floor(1000 + Math.random() * 9000)}`);
+      setReferenciaId(createTicketIdempotencyKey());
       setTitulo('');
       setDescripcion('');
+      setRol('CLIENTE');
+      setUsuarioId(DEFAULT_USER_BY_ROLE.CLIENTE);
+      setIdempotencyKey(createTicketIdempotencyKey());
       setErrorMessage(null);
     }
   }, [isOpen]);
@@ -50,7 +72,7 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
     e.preventDefault();
     setErrorMessage(null);
 
-    if (!referenciaId.trim() || !titulo.trim() || !descripcion.trim()) {
+    if (!referenciaId.trim() || !titulo.trim() || !descripcion.trim() || !usuarioId.trim()) {
       setErrorMessage('Todos los campos son obligatorios.');
       return;
     }
@@ -72,7 +94,9 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
         referenciaId: referenciaId.trim(),
         titulo: titulo.trim(),
         descripcion: descripcion.trim(),
-        usuarioId: usuarioId.trim() || 'pasajero@movilidad.com',
+        usuarioId: usuarioId.trim(),
+        rol,
+        idempotencyKey,
       });
       onSuccess(created);
       onClose();
@@ -125,7 +149,7 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
 
         <form onSubmit={handleSubmit} className="p-6 space-y-4">
           {errorMessage && (
-            <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-300 text-xs flex items-start gap-2.5">
+            <div role="alert" className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-300 text-xs flex items-start gap-2.5">
               <AlertTriangle size={16} className="text-rose-400 shrink-0 mt-0.5" />
               <div className="flex-1 font-medium">{errorMessage}</div>
             </div>
@@ -133,59 +157,65 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
-              <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
+              <label htmlFor="ticket-ref-type" className={labelClass}>
                 Tipo de Referencia
               </label>
               <select
+                id="ticket-ref-type"
                 value={referenciaTipo}
-                onChange={(e) => setReferenciaTipo(e.target.value)}
-                className="w-full bg-slate-950/80 border border-white/10 text-slate-200 text-xs sm:text-sm rounded-xl px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500/50 focus:border-indigo-500 cursor-pointer"
+                onChange={(e) => setReferenciaTipo(e.target.value as TicketReferenceType)}
+                className={`${fieldClass} cursor-pointer`}
               >
                 <option value="VIAJE">Viaje (M6)</option>
                 <option value="RESERVA">Reserva (M9)</option>
                 <option value="PAGO">Pago (M7)</option>
-                <option value="OTRO">Otro / General</option>
               </select>
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
+              <label htmlFor="ticket-ref-id" className={labelClass}>
                 ID de Referencia
               </label>
               <input
+                id="ticket-ref-id"
                 type="text"
                 required
-                placeholder="ej. trip-demo-101"
+                maxLength={100}
+                placeholder="UUID del viaje, reserva o pago"
                 value={referenciaId}
                 onChange={(e) => setReferenciaId(e.target.value)}
-                className="w-full bg-slate-950/80 border border-white/10 text-slate-200 text-xs sm:text-sm rounded-xl px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500/50 focus:border-indigo-500 font-mono placeholder-slate-500"
+                className={`${fieldClass} font-mono`}
               />
             </div>
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
-              Asunto / Título (mínimo 5 letras)
+            <label htmlFor="ticket-title" className={labelClass}>
+              Asunto / Título (5 a {TICKET_TITLE_MAX_LENGTH} caracteres)
             </label>
             <input
+              id="ticket-title"
               type="text"
               required
               minLength={5}
+              maxLength={TICKET_TITLE_MAX_LENGTH}
               placeholder="Resumen claro del problema..."
               value={titulo}
               onChange={(e) => setTitulo(e.target.value)}
-              className="w-full bg-slate-950/80 border border-white/10 text-slate-200 text-xs sm:text-sm rounded-xl px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500/50 focus:border-indigo-500 placeholder-slate-500"
+              className={fieldClass}
             />
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
-              Descripción Completa (mínimo 10 letras)
+            <label htmlFor="ticket-description" className={labelClass}>
+              Descripción Completa (10 a {TICKET_DESCRIPTION_MAX_LENGTH} caracteres)
             </label>
             <textarea
+              id="ticket-description"
               rows={3}
               required
               minLength={10}
+              maxLength={TICKET_DESCRIPTION_MAX_LENGTH}
               placeholder="Describa en detalle la incidencia o consulta..."
               value={descripcion}
               onChange={(e) => setDescripcion(e.target.value)}
@@ -193,18 +223,46 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
             />
           </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
-              Creado Por (Email o Identificador de Usuario)
-            </label>
-            <input
-              type="text"
-              required
-              value={usuarioId}
-              onChange={(e) => setUsuarioId(e.target.value)}
-              className="w-full bg-slate-950/80 border border-white/10 text-slate-200 text-xs sm:text-sm rounded-xl px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500/50 focus:border-indigo-500 font-mono placeholder-slate-500"
-            />
-          </div>
+          <fieldset className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+            <legend className="sr-only">Usuario que reporta el ticket</legend>
+            <div>
+              <label htmlFor="ticket-role" className={labelClass}>
+                Reporta como
+              </label>
+              <select
+                id="ticket-role"
+                value={rol}
+                onChange={(e) => {
+                  const nextRol = e.target.value as TicketCreatorRole;
+                  setRol(nextRol);
+                  setUsuarioId(DEFAULT_USER_BY_ROLE[nextRol]);
+                }}
+                className={`${fieldClass} cursor-pointer`}
+              >
+                <option value="CLIENTE">Cliente</option>
+                <option value="CONDUCTOR">Conductor</option>
+              </select>
+            </div>
+            <div className="sm:col-span-2">
+              <label htmlFor="ticket-user" className={labelClass}>
+                ID del usuario (sub del JWT)
+              </label>
+              <input
+                id="ticket-user"
+                type="text"
+                required
+                maxLength={100}
+                value={usuarioId}
+                onChange={(e) => setUsuarioId(e.target.value)}
+                aria-describedby="ticket-user-help"
+                className={`${fieldClass} font-mono`}
+              />
+            </div>
+            <p id="ticket-user-help" className="sm:col-span-3 text-[11px] text-slate-400 leading-relaxed">
+              POST /api/v1/tickets sólo admite CLIENTE o CONDUCTOR y toma el autor del JWT. En desarrollo se
+              emite un token local con este usuario; con un JWT manual de Keycloak se usa ese token.
+            </p>
+          </fieldset>
 
           <div className="flex items-center justify-end gap-3 pt-4 border-t border-white/10">
             <button

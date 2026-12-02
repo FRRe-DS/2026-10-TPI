@@ -1,11 +1,15 @@
-export type FrontendAuthRole = 'OPERADOR' | 'SERVICIO' | 'CLIENTE';
+export type FrontendAuthRole = 'OPERADOR' | 'SERVICIO' | 'CLIENTE' | 'CONDUCTOR';
 
 interface CachedDevToken {
   token: string;
   expiresAtMs: number;
 }
 
-const devTokenCache = new Map<FrontendAuthRole, CachedDevToken>();
+const devTokenCache = new Map<string, CachedDevToken>();
+
+function defaultDevSubject(role: FrontendAuthRole): string {
+  return role === 'SERVICIO' ? 'm8-frontend-simulator' : 'm8-dashboard-operator';
+}
 let manualToken: string | null = null;
 let devProviderUnavailable = false;
 
@@ -18,6 +22,11 @@ export function getManualBearerToken(): string {
   return manualToken ?? '';
 }
 
+/** Indica si se está usando un JWT ingresado manualmente (ej. emitido por Keycloak/M1). */
+export function hasManualBearerToken(): boolean {
+  return manualToken !== null;
+}
+
 export function clearDevTokenCache(): void {
   devTokenCache.clear();
   devProviderUnavailable = false;
@@ -27,17 +36,21 @@ export function clearDevTokenCache(): void {
  * Obtiene un JWT Bearer válido para el rol solicitado:
  * 1. Si el operador ingresó manualmente un JWT (ej. emitido por Keycloak/M1), se usa ese token.
  * 2. En desarrollo local, solicita un JWT RS256 efímero al proveedor local (/auth/dev/token)
- *    sin almacenar secretos confidenciales en el frontend.
+ *    sin almacenar secretos confidenciales en el frontend. `sub` permite actuar en nombre
+ *    de un usuario concreto (ej. crear un ticket como CLIENTE con su propio identificador).
  */
 export async function getBearerToken(
   apiBase: string,
   role: FrontendAuthRole = 'OPERADOR',
+  sub?: string,
 ): Promise<string | null> {
   if (manualToken) {
     return manualToken;
   }
 
-  const cached = devTokenCache.get(role);
+  const subject = sub?.trim() || defaultDevSubject(role);
+  const cacheKey = `${role}|${subject}`;
+  const cached = devTokenCache.get(cacheKey);
   if (cached && cached.expiresAtMs - Date.now() > 30_000) {
     return cached.token;
   }
@@ -50,10 +63,7 @@ export async function getBearerToken(
     const response = await fetch(`${apiBase}/auth/dev/token`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        role,
-        sub: role === 'SERVICIO' ? 'm8-frontend-simulator' : 'm8-dashboard-operator',
-      }),
+      body: JSON.stringify({ role, sub: subject }),
       signal: AbortSignal.timeout(5000),
     });
 
@@ -75,7 +85,7 @@ export async function getBearerToken(
     }
 
     const ttlMs = Math.max(60, Number(data.expires_in ?? 900)) * 1000;
-    devTokenCache.set(role, {
+    devTokenCache.set(cacheKey, {
       token: data.access_token,
       expiresAtMs: Date.now() + ttlMs,
     });
@@ -90,8 +100,9 @@ export async function authenticatedFetch(
   url: string,
   init: RequestInit = {},
   role: FrontendAuthRole = 'OPERADOR',
+  sub?: string,
 ): Promise<Response> {
-  const token = await getBearerToken(apiBase, role);
+  const token = await getBearerToken(apiBase, role, sub);
   const headers = new Headers(init.headers);
   if (token && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${token}`);

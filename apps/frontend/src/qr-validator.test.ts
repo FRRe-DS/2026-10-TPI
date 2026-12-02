@@ -1,13 +1,19 @@
-import { describe, it } from 'node:test';
+import { afterEach, beforeEach, describe, it } from 'node:test';
 import * as assert from 'node:assert/strict';
 import { clearDevTokenCache } from './auth';
 import {
   classifyQrValidationResponse,
   generateTripQr,
+  mergeQrHistory,
   validateDriverQr,
+  validateQrTtl,
+  type GeneratedQrState,
 } from './qr-validator';
 
 describe('Validador de QR Conductor y Pasajero (RNF-15)', () => {
+  beforeEach(() => clearDevTokenCache());
+  afterEach(() => clearDevTokenCache());
+
   it('clasifica 200 OK como VALIDO con metadatos del viaje', () => {
     const result = classifyQrValidationResponse(200, {
       qrId: 'qr-1',
@@ -35,14 +41,14 @@ describe('Validador de QR Conductor y Pasajero (RNF-15)', () => {
     assert.match(result.badgeLabel, /404/);
   });
 
-  it('clasifica 409 /errores/qr-usado como YA_CONSUMIDO', () => {
+  it('clasifica 409 /errores/qr-usado como YA_USADO', () => {
     const result = classifyQrValidationResponse(409, {
       type: '/errores/qr-usado',
       title: 'El QR ya fue usado',
       detail: 'El código QR ya fue utilizado anteriormente.',
     });
 
-    assert.equal(result.status, 'YA_CONSUMIDO');
+    assert.equal(result.status, 'YA_USADO');
     assert.equal(result.httpStatus, 409);
     assert.equal(result.errorType, '/errores/qr-usado');
   });
@@ -135,10 +141,20 @@ describe('Validador de QR Conductor y Pasajero (RNF-15)', () => {
         token: 'token-xyz',
         viajeId: 'trip-qr-1',
       });
-      assert.equal(validation.status, 'YA_CONSUMIDO');
+      assert.equal(validation.status, 'YA_USADO');
       assert.equal(calls.length, 2);
       assert.equal(calls[0].url, 'http://localhost:3000/api/v1/viajes/trip-qr-1/qr');
       assert.equal(calls[0].headers.get('Authorization'), 'Bearer dev-jwt-token');
+      assert.ok(
+        (calls[0].headers.get('Idempotency-Key') ?? '').length >= 1,
+        'generateTripQr debe enviar Idempotency-Key',
+      );
+      assert.notEqual(
+        calls[0].headers.get('Idempotency-Key'),
+        calls[1].headers.get('Idempotency-Key'),
+        'cada acción del usuario usa una Idempotency-Key distinta',
+      );
+      assert.deepEqual(calls[0].body, { clienteId: 'cli-1', validezSegundos: 300 });
       assert.equal(calls[1].url, 'http://localhost:3000/api/v1/qr/validaciones');
       assert.equal(calls[1].headers.get('Authorization'), 'Bearer dev-jwt-token');
       assert.ok(
@@ -149,5 +165,122 @@ describe('Validador de QR Conductor y Pasajero (RNF-15)', () => {
       globalThis.fetch = originalFetch;
       clearDevTokenCache();
     }
+  });
+  it('clasifica 409 qr-usado como YA_USADO aunque el detalle mencione "reemplazado"', () => {
+    const result = classifyQrValidationResponse(409, {
+      type: '/errores/qr-usado',
+      title: 'El QR ya fue usado',
+      detail: 'El código QR ya fue utilizado o reemplazado.',
+    });
+    assert.equal(result.status, 'YA_USADO');
+    assert.equal(result.errorType, '/errores/qr-usado');
+  });
+
+  it('sin type específico (about:blank) usa el texto: "utilizado o reemplazado" es YA_USADO', () => {
+    const result = classifyQrValidationResponse(409, {
+      type: 'about:blank',
+      detail: 'El código QR ya fue utilizado o reemplazado.',
+    });
+    assert.equal(result.status, 'YA_USADO');
+  });
+
+  it('no clasifica 422 /errores/idempotencia-conflicto como VIAJE_INVALIDO', () => {
+    const result = classifyQrValidationResponse(422, {
+      type: '/errores/idempotencia-conflicto',
+      title: 'Idempotency-Key reutilizada',
+      detail: 'La Idempotency-Key ya se usó con un cuerpo distinto.',
+    });
+    assert.equal(result.status, 'ERROR');
+    assert.equal(result.errorType, '/errores/idempotencia-conflicto');
+  });
+
+  it('acepta un 200 estricto del contrato ({ qrId, viajeId, usadoEn }) como VALIDO', () => {
+    const result = classifyQrValidationResponse(200, {
+      qrId: '550e8400-e29b-41d4-a716-446655440001',
+      viajeId: '550e8400-e29b-41d4-a716-446655440010',
+      usadoEn: '2026-12-03T10:00:00.000Z',
+    });
+    assert.equal(result.status, 'VALIDO');
+    assert.equal(result.qrId, '550e8400-e29b-41d4-a716-446655440001');
+  });
+
+  it('no acepta un 200 con valido:false', () => {
+    const result = classifyQrValidationResponse(200, { valido: false, qrId: 'qr-1' });
+    assert.equal(result.status, 'ERROR');
+  });
+
+  it('clasifica 401, 403 y 500 con estados explícitos', () => {
+    assert.equal(classifyQrValidationResponse(401, { title: 'No autenticado' }).status, 'NO_AUTENTICADO');
+    assert.equal(classifyQrValidationResponse(403, { title: 'Prohibido' }).status, 'SIN_PERMISO');
+    const serverError = classifyQrValidationResponse(500, { title: 'Error interno' });
+    assert.equal(serverError.status, 'ERROR');
+    assert.equal(serverError.httpStatus, 500);
+  });
+
+  it('validateQrTtl acepta sólo enteros entre 30 y 3600', () => {
+    assert.deepEqual(validateQrTtl(300), { ok: true, value: 300 });
+    assert.deepEqual(validateQrTtl('30'), { ok: true, value: 30 });
+    assert.deepEqual(validateQrTtl(3600), { ok: true, value: 3600 });
+    for (const invalid of [-10, 0, 29, 3601, 12.5, '', 'abc', Number.NaN]) {
+      assert.equal(validateQrTtl(invalid).ok, false, `debería rechazar ${String(invalid)}`);
+    }
+  });
+
+  it('generateTripQr rechaza un TTL inválido sin llamar al backend', async () => {
+    const originalFetch = globalThis.fetch;
+    let called = false;
+    globalThis.fetch = (async () => {
+      called = true;
+      return new Response(null, { status: 500 });
+    }) as typeof fetch;
+    try {
+      await assert.rejects(
+        generateTripQr('http://api', { viajeId: 'v-1', clienteId: 'c-1', validezSegundos: -10 }),
+        /entre 30 y 3600/,
+      );
+      assert.equal(called, false);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('generateTripQr falla si la respuesta no trae un token', async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      if (String(input).endsWith('/auth/dev/token')) {
+        return new Response(JSON.stringify({ access_token: 'jwt', expires_in: 900 }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ qrId: 'qr-1', estado: 'VIGENTE' }), { status: 201 });
+    }) as typeof fetch;
+    try {
+      await assert.rejects(
+        generateTripQr('http://api', { viajeId: 'v-1', clienteId: 'c-1', validezSegundos: 300 }),
+        /sin un token/,
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('mergeQrHistory no duplica tokens y marca REEMPLAZADO el vigente previo del mismo viaje', () => {
+    const base = (token: string, viajeId: string, estado: GeneratedQrState['estado'] = 'VIGENTE'): GeneratedQrState => ({
+      qrId: `qr-${token}`,
+      viajeId,
+      clienteId: 'c-1',
+      estado,
+      token,
+      expiraEn: '2026-12-03T10:05:00.000Z',
+      validezSegundos: 300,
+    });
+    let history: GeneratedQrState[] = [];
+    history = mergeQrHistory(history, base('t1', 'v-1'));
+    history = mergeQrHistory(history, base('t2', 'v-2'));
+    history = mergeQrHistory(history, base('t3', 'v-1'));
+    history = mergeQrHistory(history, base('t3', 'v-1')); // replay idempotente: mismo token
+
+    assert.deepEqual(history.map((h) => h.token), ['t3', 't2', 't1']);
+    assert.equal(history.find((h) => h.token === 't1')?.estado, 'REEMPLAZADO');
+    assert.equal(history.find((h) => h.token === 't2')?.estado, 'VIGENTE');
+    assert.equal(history.find((h) => h.token === 't3')?.estado, 'VIGENTE');
   });
 });

@@ -1,7 +1,9 @@
-import { authenticatedFetch } from '../../auth';
+import { authenticatedFetch, hasManualBearerToken } from '../../auth';
 import type {
   PaginatedResponse,
+  TicketCreatorRole,
   TicketFilterState,
+  TicketReferenceType,
   TicketHistoryEntry,
   TicketStatus,
   UnifiedTicket,
@@ -52,11 +54,12 @@ export function buildTicketFilterQuery(filters: Partial<TicketFilterState>): str
 export async function listTickets(
   apiBase: string,
   filters: Partial<TicketFilterState> = {},
+  signal?: AbortSignal,
 ): Promise<PaginatedResponse<UnifiedTicket>> {
   const query = buildTicketFilterQuery(filters);
   const url = `${apiBase}/tickets${query}`;
 
-  const res = await authenticatedFetch(apiBase, url, { method: 'GET' }, 'OPERADOR');
+  const res = await authenticatedFetch(apiBase, url, { method: 'GET', signal }, 'OPERADOR');
 
   if (!res.ok) {
     let errorMsg = `Error al obtener tickets (${res.status})`;
@@ -99,13 +102,14 @@ export async function listTickets(
 export async function getTicketDetail(
   apiBase: string,
   ticketId: string,
+  signal?: AbortSignal,
 ): Promise<UnifiedTicket> {
   if (!ticketId?.trim()) {
     throw new TicketApiError('El ID de ticket es requerido', 400);
   }
 
   const url = `${apiBase}/tickets/${encodeURIComponent(ticketId.trim())}`;
-  const res = await authenticatedFetch(apiBase, url, { method: 'GET' }, 'OPERADOR');
+  const res = await authenticatedFetch(apiBase, url, { method: 'GET', signal }, 'OPERADOR');
 
   if (!res.ok) {
     let errorMsg = `Ticket no encontrado (${res.status})`;
@@ -129,13 +133,14 @@ export async function getTicketHistory(
   ticketId: string,
   page = 0,
   size = 50,
+  signal?: AbortSignal,
 ): Promise<PaginatedResponse<TicketHistoryEntry>> {
   if (!ticketId?.trim()) {
     throw new TicketApiError('El ID de ticket es requerido', 400);
   }
 
   const url = `${apiBase}/tickets/${encodeURIComponent(ticketId.trim())}/historial?page=${page}&size=${size}`;
-  const res = await authenticatedFetch(apiBase, url, { method: 'GET' }, 'OPERADOR');
+  const res = await authenticatedFetch(apiBase, url, { method: 'GET', signal }, 'OPERADOR');
 
   if (!res.ok) {
     let errorMsg = `Error al consultar historial del ticket (${res.status})`;
@@ -238,24 +243,67 @@ export function getAllowedTransitions(currentStatus: string): TicketStatus[] {
   }
 }
 
+/** Límites de longitud del esquema `TicketNuevo` del contrato OpenAPI. */
+export const TICKET_TITLE_MAX_LENGTH = 150;
+export const TICKET_DESCRIPTION_MAX_LENGTH = 2000;
+export const TICKET_REFERENCE_TYPES: TicketReferenceType[] = ['VIAJE', 'RESERVA', 'PAGO'];
+
+export interface CreateTicketPayload {
+  referenciaId: string;
+  referenciaTipo: TicketReferenceType;
+  titulo: string;
+  descripcion: string;
+  /**
+   * Usuario (CLIENTE/CONDUCTOR) en cuyo nombre se registra el ticket. El contrato toma
+   * el autor del `sub` del JWT, por eso en desarrollo se pide un token local con este
+   * `sub`; no se envía en el cuerpo (`TicketNuevo` tiene additionalProperties: false).
+   */
+  usuarioId: string;
+  rol: TicketCreatorRole;
+  /** Una clave por acción explícita del usuario (reintentos del mismo envío la reutilizan). */
+  idempotencyKey: string;
+}
+
+export function createTicketIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `ticket-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
 /**
- * Crea un nuevo ticket de soporte (POST /api/v1/tickets)
+ * Crea un nuevo ticket de soporte (POST /api/v1/tickets) respetando el contrato:
+ * JWT de CLIENTE o CONDUCTOR, `Idempotency-Key` y cuerpo `TicketNuevo` estricto.
  */
 export async function createTicket(
   apiBase: string,
-  payload: {
-    referenciaId: string;
-    referenciaTipo: string;
-    titulo: string;
-    descripcion: string;
-    usuarioId?: string;
-  },
+  payload: CreateTicketPayload,
 ): Promise<UnifiedTicket> {
-  if (!payload.referenciaId?.trim() || !payload.titulo?.trim() || !payload.descripcion?.trim()) {
+  const referenciaId = payload.referenciaId?.trim() ?? '';
+  const titulo = payload.titulo?.trim() ?? '';
+  const descripcion = payload.descripcion?.trim() ?? '';
+  const usuarioId = payload.usuarioId?.trim() ?? '';
+
+  if (!referenciaId || !titulo || !descripcion) {
     throw new TicketApiError(
       'La referencia, el título (asunto) y la descripción son obligatorios.',
       400,
     );
+  }
+  if (!usuarioId) {
+    throw new TicketApiError('Indicá el identificador del usuario que reporta el ticket.', 400);
+  }
+  if (!TICKET_REFERENCE_TYPES.includes(payload.referenciaTipo)) {
+    throw new TicketApiError('El tipo de referencia debe ser VIAJE, RESERVA o PAGO.', 400);
+  }
+  if (titulo.length > TICKET_TITLE_MAX_LENGTH || descripcion.length > TICKET_DESCRIPTION_MAX_LENGTH) {
+    throw new TicketApiError(
+      `El título admite hasta ${TICKET_TITLE_MAX_LENGTH} caracteres y la descripción hasta ${TICKET_DESCRIPTION_MAX_LENGTH}.`,
+      400,
+    );
+  }
+  if (!payload.idempotencyKey?.trim()) {
+    throw new TicketApiError('Falta la Idempotency-Key de la solicitud.', 400);
   }
 
   const url = `${apiBase}/tickets`;
@@ -264,25 +312,36 @@ export async function createTicket(
     url,
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': payload.idempotencyKey.trim(),
+      },
       body: JSON.stringify({
         referencia: {
           tipo: payload.referenciaTipo,
-          id: payload.referenciaId.trim(),
+          id: referenciaId,
         },
-        titulo: payload.titulo.trim(),
-        descripcion: payload.descripcion.trim(),
-        usuarioId: payload.usuarioId?.trim() || 'operador-demo@movilidad.com',
+        titulo,
+        descripcion,
       }),
     },
-    'CLIENTE',
+    payload.rol,
+    usuarioId,
   );
 
   if (!res.ok) {
+    if (res.status === 403) {
+      throw new TicketApiError(
+        hasManualBearerToken()
+          ? 'El JWT cargado no tiene rol CLIENTE o CONDUCTOR: POST /api/v1/tickets no admite OPERADOR.'
+          : 'Sin permiso para crear tickets (se requiere rol CLIENTE o CONDUCTOR).',
+        403,
+      );
+    }
     let errorMsg = `Error al crear ticket (${res.status})`;
     try {
       const errJson = await res.json();
-      errorMsg = errJson.message || errJson.detail || errorMsg;
+      errorMsg = errJson.detail || errJson.message || errorMsg;
     } catch {
       // ignore
     }

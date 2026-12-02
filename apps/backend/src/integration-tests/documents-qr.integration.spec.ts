@@ -176,4 +176,54 @@ describe('Códigos QR de viaje — API + Prisma + PostgreSQL temporal', () => {
       .send({ token: 'qr_expirado_test', viajeId: 'trip-qr-exp-01' })
       .expect(422);
   });
+
+  it('persiste REEMPLAZADO en PostgreSQL incluso con TTL corto en el nuevo QR y limpia active_token tras A -> B -> C', async () => {
+    const viajeId = 'trip-qr-durable-replace-01';
+    const qrA = await ctx
+      .http()
+      .post(`/api/v1/viajes/${viajeId}/qr`)
+      .set('Authorization', serviceJwt)
+      .send({ clienteId: 'usr-rep', validezSegundos: 3600 })
+      .expect(201);
+
+    const qrB = await ctx
+      .http()
+      .post(`/api/v1/viajes/${viajeId}/qr`)
+      .set('Authorization', serviceJwt)
+      .send({ clienteId: 'usr-rep', validezSegundos: 30 })
+      .expect(201);
+
+    const qrC = await ctx
+      .http()
+      .post(`/api/v1/viajes/${viajeId}/qr`)
+      .set('Authorization', serviceJwt)
+      .send({ clienteId: 'usr-rep', validezSegundos: 300 })
+      .expect(201);
+
+    // Consumir el vigente C (200)
+    await ctx
+      .http()
+      .post('/api/v1/qr/validaciones')
+      .set('Authorization', serviceJwt)
+      .send({ token: qrC.body.token, viajeId })
+      .expect(200);
+
+    // A y B siguen rechazándose con 409 /errores/qr-reemplazado aunque C haya limpiado active_token
+    const resA = await ctx
+      .http()
+      .post('/api/v1/qr/validaciones')
+      .set('Authorization', serviceJwt)
+      .send({ token: qrA.body.token, viajeId })
+      .expect(409);
+    expect(resA.headers['content-type']).toContain('application/problem+json');
+    expect(resA.body.type).toBe('/errores/qr-reemplazado');
+
+    const resB = await ctx
+      .http()
+      .post('/api/v1/qr/validaciones')
+      .set('Authorization', serviceJwt)
+      .send({ token: qrB.body.token, viajeId })
+      .expect(409);
+    expect(resB.body.type).toBe('/errores/qr-reemplazado');
+  });
 });

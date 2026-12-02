@@ -2,9 +2,11 @@ import { Injectable, Inject, Logger } from '@nestjs/common';
 import { recordQr, reportTelemetry, traceOperation } from '../../../../observability/telemetry';
 import { GenerateQrDto } from '../dto/documents.dto';
 import {
+  QrTokenRecord,
   QrTokenRepositoryPort,
   QR_TOKEN_REPOSITORY_PORT,
 } from '../../domain/ports/qr-token.repository.port';
+import { CachedQrPayload } from '../types/qr-cache.types';
 import { RedisService } from '../../../../common/redis.service';
 import * as QRCode from 'qrcode';
 import * as crypto from 'crypto';
@@ -61,35 +63,49 @@ export class GenerateQrUseCase {
     const token = `qr_${dto.tripId}_${randomHex}`;
     const expiresAt = new Date(Date.now() + ttl * 1000);
 
-    const payload = JSON.stringify({
+    const payloadObj: CachedQrPayload = {
       token,
       tripId: dto.tripId,
       passengerId: dto.passengerId,
       expiresAt: expiresAt.toISOString(),
       isUsed: false,
-    });
-
-    stage('cache');
-    // 1. Almacenar en Redis con TTL para acceso rápido y expiración automática
-    await this.redis.set(`qr:${token}`, payload, ttl);
-
-    stage('persistence');
-    // 2. Almacenar mediante el puerto de repositorio para persistencia y auditoría
-    await this.qrTokenRepo.save({
-      token,
-      tripId: dto.tripId,
-      passengerId: dto.passengerId,
-      expiresAt,
-      isUsed: false,
-    });
+      estado: 'VIGENTE',
+    };
+    const payload = JSON.stringify(payloadObj);
 
     stage('rendering');
-    // 3. Renderizar código QR en base64 (DataURL)
+    // 1. Renderizar código QR en base64 (DataURL) antes de mutar persistencia o caché
     const qrDataUrl = await QRCode.toDataURL(token, {
       errorCorrectionLevel: 'H',
       margin: 2,
       scale: 8,
     });
+
+    stage('persistence');
+    // 2. Persistir nuevo token y marcar atómicamente tokens activos previos como reemplazados
+    let replacedTokens: QrTokenRecord[] = [];
+    if (typeof this.qrTokenRepo.saveAndReplacePrevious === 'function') {
+      const saved = await this.qrTokenRepo.saveAndReplacePrevious({
+        token,
+        tripId: dto.tripId,
+        passengerId: dto.passengerId,
+        expiresAt,
+        isUsed: false,
+      });
+      replacedTokens = saved.replacedTokens;
+    } else {
+      await this.qrTokenRepo.save({
+        token,
+        tripId: dto.tripId,
+        passengerId: dto.passengerId,
+        expiresAt,
+        isUsed: false,
+      });
+    }
+
+    stage('cache');
+    // 3. Invalidar en Redis los tokens previos preservando su TTL remanente y registrar el nuevo activo
+    await this.syncReplacementInRedis(dto.tripId, token, payload, ttl, replacedTokens);
 
     this.logger.log('QR generado');
 
@@ -100,5 +116,75 @@ export class GenerateQrUseCase {
       expiresAt: expiresAt.toISOString(),
       ttlSeconds: ttl,
     };
+  }
+
+  private async syncReplacementInRedis(
+    tripId: string,
+    newToken: string,
+    newPayload: string,
+    newTtl: number,
+    replacedTokens: QrTokenRecord[],
+  ): Promise<void> {
+    const activeTokenKey = `trip:${tripId}:active_token`;
+    const nowMs = Date.now();
+    const handledTokens = new Set<string>();
+
+    for (const prev of replacedTokens) {
+      if (prev.token === newToken || prev.isUsed) {
+        continue;
+      }
+      handledTokens.add(prev.token);
+      const remainingTtl = Math.ceil((new Date(prev.expiresAt).getTime() - nowMs) / 1000);
+      if (remainingTtl <= 0) {
+        continue;
+      }
+      const replacedPayload: CachedQrPayload = {
+        token: prev.token,
+        tripId: prev.tripId,
+        passengerId: prev.passengerId,
+        expiresAt: new Date(prev.expiresAt).toISOString(),
+        isUsed: false,
+        estado: 'REEMPLAZADO',
+      };
+      await this.redis.set(
+        `qr:${prev.token}`,
+        JSON.stringify(replacedPayload),
+        remainingTtl,
+      );
+    }
+
+    const previousActiveRaw = await this.redis.get(activeTokenKey);
+    const previousActiveToken = previousActiveRaw?.trim();
+    if (
+      previousActiveToken &&
+      previousActiveToken !== newToken &&
+      !handledTokens.has(previousActiveToken)
+    ) {
+      const previousRaw = await this.redis.get(`qr:${previousActiveToken}`);
+      if (previousRaw) {
+        try {
+          const parsed = JSON.parse(previousRaw) as CachedQrPayload;
+          if (!parsed.isUsed && parsed.expiresAt) {
+            const remainingTtl = Math.ceil((new Date(parsed.expiresAt).getTime() - nowMs) / 1000);
+            if (remainingTtl > 0) {
+              const replacedPayload: CachedQrPayload = {
+                ...parsed,
+                estado: 'REEMPLAZADO',
+              };
+              await this.redis.set(
+                `qr:${previousActiveToken}`,
+                JSON.stringify(replacedPayload),
+                remainingTtl,
+              );
+            }
+          }
+        } catch {
+          // Ignorar entrada de caché corrupta sin fabricar un TTL/expiresAt falso
+        }
+      }
+    }
+
+    await this.redis.set(`qr:${newToken}`, newPayload, newTtl);
+    await this.redis.set(activeTokenKey, newToken, newTtl);
   }
 }

@@ -14,25 +14,45 @@ Este documento ordena todo eso. La puesta en marcha técnica del entorno está e
 
 ## 1. Antes de presentar
 
-### El día anterior, en la máquina de la presentación (con internet)
+Los scripts son Node puro: los mismos comandos sirven en Windows (PowerShell o cmd), Linux y
+macOS. Se corren desde la raíz del repo.
 
-```bash
-git switch main && git pull
-POSTGRES_PORT=5433 integracion/m6-grupo12/levantar.sh   # descarga M6, imágenes y build
-node integracion/m6-grupo12/demo.mjs                      # tiene que terminar 18 OK, 0 con error
+### Una vez, en la PC de la presentación (Windows, con internet)
+
+Instalar [Docker Desktop](https://www.docker.com/products/docker-desktop/) (motor WSL 2, con
+6 GB o más de memoria en *Settings → Resources*), [Git for Windows](https://git-scm.com/) y
+[Node.js 22 LTS](https://nodejs.org/). Después, en PowerShell:
+
+```powershell
+git clone https://github.com/FRRe-DS/2026-10-TPI.git
+cd 2026-10-TPI
+copy .env.example .env                       # el entorno integrado no necesita otros valores
+node integracion/m6-grupo12/verificar.mjs    # tiene que terminar en "TODO OK"
 ```
 
-Después **cortar internet** y volver a levantar (`levantar.sh bajar` y `levantar.sh`) para
-confirmar que arranca sin red. El script no descarga nada si M6 ya está en el commit probado.
+`verificar.mjs` revisa la PC (Node, git, Docker, memoria, puertos, `.env`), levanta todo
+(clona M6, descarga imágenes, construye: la primera vez tarda varios minutos) y corre la demo
+(18 chequeos), el smoke test (51) y la carga de datos de la presentación (17). Con
+`--completo` además instala dependencias y corre los tests unitarios y de integración. La
+salida de cada paso queda en `integracion/m6-grupo12/.verificacion/`.
+
+Si ya hay un Postgres en el puerto 5432, poner `POSTGRES_PORT=5433` en el `.env`.
+
+Después **cortar internet** y confirmar que arranca sin red:
+
+```powershell
+node integracion/m6-grupo12/levantar.mjs bajar
+node integracion/m6-grupo12/verificar.mjs    # sin red usa las imágenes ya construidas
+```
 
 ### 30 minutos antes
 
-```bash
-POSTGRES_PORT=5433 integracion/m6-grupo12/levantar.sh
-node integracion/m6-grupo12/preparar-presentacion.mjs     # tiene que terminar 17 OK, 0 con error
+```powershell
+git pull                                                  # solo si hubo cambios (con internet)
+node integracion/m6-grupo12/verificar.mjs                 # levanta, prueba y carga los datos
 ```
 
-`preparar-presentacion.mjs` carga los datos de prueba usando las APIs reales con tokens de
+El último paso de `verificar.mjs` es `preparar-presentacion.mjs`, que carga los datos de prueba usando las APIs reales con tokens de
 Keycloak y guarda los IDs en `integracion/m6-grupo12/.presentacion.json`:
 
 | Dato | Para qué RF |
@@ -87,7 +107,7 @@ Además, una terminal en la raíz del repo con letra grande.
 
 | Problema | Plan B |
 |---|---|
-| M6 o Keycloak no levantan | `docker compose up -d` (stack propio de M8 con el simulador de M6) y `node scripts/smoke/m8-smoke.mjs`, que cubre todos los RF (51 chequeos). |
+| M6 o Keycloak no levantan | `docker compose up -d` (stack propio de M8) y `node scripts/smoke/m8-smoke.mjs`, que cubre todos los RF (51 chequeos). El simulador de M6 de ese stack (puerto 3001) usa `/simulator/*`: para mostrarlo, descomentar `M8_SIMULATOR_ENABLED=true` en el `.env` antes de levantar. |
 | La demo corta en un paso | Mostrar el mismo flujo ya hecho con el viaje preparado (`.presentacion.json`) en el panel y en Mailpit. |
 | El aviso FALLIDO ya se usó | Volver a correr `preparar-presentacion.mjs`: genera datos nuevos sin borrar los anteriores. |
 
@@ -110,7 +130,23 @@ infraestructura → integración**. Las rutas son relativas a `apps/backend/src/
 | **Seguridad y autenticación** (RNF-12) | `common/auth/jwt-auth.guard.ts`, `roles.guard.ts` | `common/auth/jwt-auth.service.ts` (JWKS, emisor, `aud` o `azp`, roles) | — | JWKS de Keycloak con caché | Realm `ds-2026-realm` compartido con M6 |
 | **Panel de operadores** (RNF-15) | `apps/frontend/src/App.tsx` | `apps/frontend/src/modules/tickets/`, `simulator.ts`, `qr-validator.ts` | — (consume la API) | Vite y Docker | Token de desarrollo o de Keycloak |
 
-La asignación de cada integrante sale de las células de [`ROLES.md`](../ROLES.md).
+### Quién presenta qué
+
+Asignación según las células de [`ROLES.md`](../ROLES.md). Cada uno explica su funcionalidad
+con la fila del mapa de arriba y conduce el paso del guion indicado. Completar la columna
+*Nombre*.
+
+| Integrante | Nombre | Funcionalidad | RF | Paso del guion |
+|---|---|---|---|---|
+| Célula 1 — Dev 1 | | Eventos de M6 por RabbitMQ (colas, reintentos, DLX) y seguimiento/reintentos de avisos | 8.1, 8.6, 8.8 | 3 (asincronismo) y 6 |
+| Célula 1 — Dev 2 | | Eventos REST de otros módulos (`POST /eventos`) y agenda de contactos | 8.1, 8.2 | 4 y 6 (agenda) |
+| Célula 2 — Dev 3 | | QR de un solo uso (generación, consumo atómico, viaje ajeno) | 8.3 | 3 (QR) |
+| Célula 2 — Dev 4 | | Comprobante PDF y reenvío | 8.4, 8.5 | 5 |
+| Célula 3 — Dev 5 | | Tickets: API, modelo y persistencia (`SupportTicket`, `TicketMessage`) | 8.7 | 7 |
+| Célula 3 — Dev 6 | | Tickets: máquina de estados, regla del 422 e idempotencia | 8.7 | 7 |
+| Célula 4 — Dev 7 | | Panel: tickets y notificaciones | RNF-15 | 4 y 7 (en el panel) |
+| Célula 4 — Dev 8 | | Panel: QR, comprobantes y simulador de eventos | RNF-15 | 5 (en el panel) |
+| Tech Lead — Heber | Heber | Arquitectura, seguridad (Keycloak/JWT), Docker, CI e integración con M6 | RNF-12, RNF-04 | 1, 2 y 3 |
 
 ### Preguntas probables
 
@@ -120,5 +156,13 @@ La asignación de cada integrante sale de las células de [`ROLES.md`](../ROLES.
 - ¿Qué pasa si M8 está caído cuando M6 publica? (cola durable, reintentos, *dead letter*)
 - ¿De dónde sale el email si M7 solo manda el id? (agenda propia, sin consultar otros módulos)
 - ¿Cómo se valida un token? (firma RS256 contra JWKS, emisor, `aud`/`azp`, vencimiento, roles)
+- ¿Qué pasa si se usa un método que la ruta no tiene? (`405` con el encabezado `Allow`, en
+  `common/http/allowed-methods.ts` y `common/problem-details.filter.ts`)
+- ¿Puede un cliente generar el QR de un viaje de otro? (no: si M8 ya recibió avisos del viaje
+  y el cliente no participa, `403`; `notifications/application/trip-participants.service.ts`)
+- ¿Por qué el simulador está apagado? (`/simulator/*` completa datos ficticios; solo con
+  `M8_SIMULATOR_ENABLED=true` y nunca en producción. Los hitos reales entran por `POST /eventos`)
+- ¿Cómo se filtra y pagina `GET /notificaciones`? (en la base, con el total real; `tipoEvento`
+  se guarda en `NotificationLog.eventType`)
 - ¿Por qué arquitectura hexagonal? (puertos en `domain/ports`, adaptadores intercambiables:
   Prisma, Nodemailer, PDFKit)

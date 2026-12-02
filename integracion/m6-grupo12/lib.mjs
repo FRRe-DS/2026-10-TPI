@@ -124,7 +124,7 @@ export async function esperarServicios() {
       ok = await fetch(url, { signal: AbortSignal.timeout(3000) }).then((r) => r.ok).catch(() => false);
       if (!ok) await sleep(2000);
     }
-    if (!ok) throw new Error(`${nombre} no responde en ${url}. ¿Corriste integracion/m6-grupo12/levantar.sh?`);
+    if (!ok) throw new Error(`${nombre} no responde en ${url}. ¿Corriste node integracion/m6-grupo12/levantar.mjs?`);
   }
 }
 

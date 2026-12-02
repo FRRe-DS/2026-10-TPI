@@ -93,7 +93,7 @@ Todos los endpoints se pueden ejecutar desde Swagger (http://localhost:3000/api/
 Para la entrega final, M8 se levanta junto con el M6 real del Grupo 12, con un Keycloak y un RabbitMQ compartidos y tokens reales:
 
 ```bash
-integracion/m6-grupo12/levantar.sh     # clona M6, construye y levanta todo
+node integracion/m6-grupo12/levantar.mjs   # clona M6, construye y levanta todo
 node integracion/m6-grupo12/demo.mjs   # viaje completo: llegada, QR, inicio, fin y correos
 ```
 

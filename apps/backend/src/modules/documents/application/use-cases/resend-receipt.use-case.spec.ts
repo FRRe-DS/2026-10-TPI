@@ -1,4 +1,4 @@
-import { NotFoundException, BadGatewayException } from '@nestjs/common';
+import { NotFoundException, BadGatewayException, Logger } from '@nestjs/common';
 import { NotificationStatus } from '@prisma/client';
 import { ResendReceiptUseCase } from './resend-receipt.use-case';
 import {
@@ -127,7 +127,7 @@ describe('ResendReceiptUseCase (Unit Tests con Dobles de Prueba)', () => {
   });
 
   describe('3. Fallo en el servicio de correo (502 / No informar éxito falso)', () => {
-    it('debe lanzar BadGatewayException si el envío del correo reporta fallo', async () => {
+    it('debe lanzar BadGatewayException si el envío del correo reporta fallo y enmascarar el email en logs y error', async () => {
       mockReceiptRepo.findByTripId.mockResolvedValue(mockReceipt);
       mockNotificationsService.send!.mockResolvedValue({
         success: false,
@@ -135,10 +135,33 @@ describe('ResendReceiptUseCase (Unit Tests con Dobles de Prueba)', () => {
         status: NotificationStatus.FAILED,
       });
 
-      await expect(useCase.execute(dto)).rejects.toThrow(BadGatewayException);
+      const errorSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+      try {
+        await expect(useCase.execute(dto)).rejects.toThrow(BadGatewayException);
+        const logged = JSON.stringify(errorSpy.mock.calls);
+        expect(logged).toContain('d***o@test.com');
+        expect(logged).not.toContain('destino.reenvio@test.com');
+      } finally {
+        errorSpy.mockRestore();
+      }
 
       // Verificación de que no se mutó el repositorio
       expect(mockReceiptRepo.save).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('4. Enmascaramiento de correo en logs de reenvío (RNF-19)', () => {
+    it('debe enmascarar el email del destinatario en el log de éxito', async () => {
+      mockReceiptRepo.findByTripId.mockResolvedValue(mockReceipt);
+      const logSpy = jest.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
+      try {
+        await useCase.execute(dto);
+        const logged = JSON.stringify(logSpy.mock.calls);
+        expect(logged).toContain('d***o@test.com');
+        expect(logged).not.toContain('destino.reenvio@test.com');
+      } finally {
+        logSpy.mockRestore();
+      }
     });
   });
 });

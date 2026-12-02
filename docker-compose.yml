@@ -90,6 +90,7 @@ services:
       SMTP_PORT: 1025
       NODE_ENV: ${NODE_ENV:-development}
       AUTH_DEV_TOKEN_PROVIDER_ENABLED: ${AUTH_DEV_TOKEN_PROVIDER_ENABLED:-true}
+      M8_PUBLIC_BASE_URL: ${M8_PUBLIC_BASE_URL:-http://localhost:3000}
     ports:
       - '3000:3000'                   # Tu PC:3000 -> contenedor:3000
     depends_on:                       # Espera a que las dependencias estén listas

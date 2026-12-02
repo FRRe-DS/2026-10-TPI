@@ -53,8 +53,10 @@ async function call(method, path, { token, body, headers = {}, base = API } = {}
   return { status: res.status, data, type };
 }
 
-async function devToken(role, sub) {
-  const { status, data } = await call('POST', '/auth/dev/token', { body: { role, sub } });
+async function devToken(role, sub, email) {
+  const { status, data } = await call('POST', '/auth/dev/token', {
+    body: { role, sub, ...(email ? { email } : {}) },
+  });
   if (status !== 200 || !data?.access_token) {
     throw new Error(
       `No se pudo obtener un JWT ${role} del proveedor local (HTTP ${status}). ` +
@@ -234,34 +236,154 @@ await section('RF-8.4 / RF-8.5 Comprobante PDF y reenvío', async () => {
   check('Reenvío por EMAIL → 202 ENVIADA', resend.status === 202 && resend.data?.estado === 'ENVIADA', `HTTP ${resend.status}`);
 });
 
-await section('RF-8.8 Consumo asíncrono de evento nativo de M6 por RabbitMQ', async () => {
-  const tripId = randomUUID();
+async function publishM6(eventType, routingKey, tripId, payload) {
   const envelope = {
     eventId: randomUUID(),
-    eventType: 'DriverArrived',
+    eventType,
     eventVersion: 1,
     occurredAt: new Date().toISOString(),
     tripId,
-    payload: { clientId: CLIENTE_ID, driverId: CONDUCTOR_ID },
+    payload,
   };
   const res = await fetch(`${RMQ}/api/exchanges/%2F/m6.events/publish`, {
     method: 'POST',
     headers: { Authorization: `Basic ${RMQ_AUTH}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({
       properties: { content_type: 'application/json', message_id: envelope.eventId },
-      routing_key: 'trip.arrived',
+      routing_key: routingKey,
       payload: JSON.stringify(envelope),
       payload_encoding: 'string',
     }),
     signal: AbortSignal.timeout(10_000),
   });
   const published = await res.json().catch(() => ({}));
-  check('Publicado en m6.events / trip.arrived y enrutado', res.status === 200 && published.routed === true, `HTTP ${res.status}`);
+  return res.status === 200 && published.routed === true;
+}
+
+async function mailpitMessagesTo(address) {
+  const res = await call('GET', `/api/v1/search?query=${encodeURIComponent(`to:"${address}"`)}`, { base: MAILPIT });
+  return res.data?.messages ?? [];
+}
+
+await section('RF-8.8 Consumo asíncrono de evento nativo de M6 por RabbitMQ (sin contacto conocido)', async () => {
+  // Usuarios nuevos: M8 nunca recibió su contacto, así que no puede inventar una dirección.
+  const tripId = randomUUID();
+  const clienteNuevo = randomUUID();
+  const conductorNuevo = randomUUID();
+  const routed = await publishM6('DriverArrived', 'trip.arrived', tripId, {
+    clientId: clienteNuevo,
+    driverId: conductorNuevo,
+  });
+  check('Publicado en m6.events / trip.arrived y enrutado', routed);
   await sleep(2500);
   const notifs = items((await call('GET', `/notificaciones?referenciaId=${tripId}&size=50`, { token: OP })).data);
   const recipients = new Set(notifs.map((n) => n.destinatarioId));
-  check('M8 registró entregas para CLIENTE y CONDUCTOR', recipients.has(CLIENTE_ID) && recipients.has(CONDUCTOR_ID), `${notifs.length} registro(s)`);
-  check('Sin email en el evento M6 → FALLIDA con motivo (no inventa direcciones)', notifs.length > 0 && notifs.every((n) => n.estado === 'FALLIDA'));
+  check('M8 registró entregas para CLIENTE y CONDUCTOR', recipients.has(clienteNuevo) && recipients.has(conductorNuevo), `${notifs.length} registro(s)`);
+  check('Sin contacto conocido → FALLIDA con motivo (no inventa direcciones)', notifs.length > 0 && notifs.every((n) => n.estado === 'FALLIDA'));
+});
+
+await section('Agenda de contactos de M8: M6 y M7 informan solo usuarioId y rol', async () => {
+  const clienteX = randomUUID();
+  const conductorX = randomUUID();
+  const emailCliente = `cliente-${clienteX.slice(0, 8)}@ejemplo.test`;
+  const emailConductor = `conductor-${conductorX.slice(0, 8)}@ejemplo.test`;
+  const tripId = randomUUID();
+
+  // Cuentas de servicio con los roles del realm de la cátedra (no traen SERVICIO)
+  const M5 = await devToken('solicitud-be', 'grupo-13');
+  const M7 = await devToken('tarifas-be', 'grupo-06');
+
+  // 1. M5 informa el contacto del cliente en VIAJE_SOLICITADO (como hace el Grupo 13)
+  const solicitado = await call('POST', '/eventos', {
+    token: M5,
+    body: {
+      eventoId: randomUUID(),
+      tipo: 'VIAJE_SOLICITADO',
+      origen: 'M5',
+      ocurridoEn: new Date().toISOString(),
+      viajeId: tripId,
+      destinatarios: [{ usuarioId: clienteX, rol: 'CLIENTE', email: emailCliente, canalesPreferidos: ['PUSH', 'EMAIL'] }],
+      detalle: { tipoVehiculo: 'AUTO' },
+    },
+  });
+  check('Token con rol solicitud-be (realm cátedra) → 202 en POST /eventos', solicitado.status === 202, `HTTP ${solicitado.status}`);
+
+  // 2. El conductor usa M8 con su propio token (claim email)
+  const conductorToken = await devToken('CONDUCTOR', conductorX, emailConductor);
+  const tickets = await call('GET', '/tickets?page=0&size=1', { token: conductorToken });
+  check('El conductor consulta M8 con su token (informa su email)', tickets.status === 200, `HTTP ${tickets.status}`);
+  await sleep(500);
+
+  // 3. M6 publica DriverArrived solo con clientId y driverId
+  const routed = await publishM6('DriverArrived', 'trip.arrived', tripId, { clientId: clienteX, driverId: conductorX });
+  check('M6 DriverArrived (solo IDs) publicado en m6.events', routed);
+  await sleep(2500);
+  const arrival = items((await call('GET', `/notificaciones?referenciaId=${tripId}&size=50`, { token: OP })).data);
+  const byUser = (id) => arrival.filter((n) => n.destinatarioId === id);
+  check('Aviso de M6 al CLIENTE ENVIADO con el email que informó M5', byUser(clienteX).some((n) => n.estado === 'ENVIADA'), JSON.stringify(byUser(clienteX).map((n) => n.estado)));
+  check('Aviso de M6 al CONDUCTOR ENVIADO con el email de su token', byUser(conductorX).some((n) => n.estado === 'ENVIADA'), JSON.stringify(byUser(conductorX).map((n) => n.estado)));
+  check('Mailpit recibió el aviso en el email del cliente', (await mailpitMessagesTo(emailCliente)).length >= 1);
+  check('Mailpit recibió el aviso en el email del conductor', (await mailpitMessagesTo(emailConductor)).length >= 1);
+
+  // 4. M7 informa PAGO_CAPTURADO solo con usuarioId y rol (acuerdo con M7)
+  const pago = await call('POST', '/eventos', {
+    token: M7,
+    body: {
+      eventoId: randomUUID(),
+      tipo: 'PAGO_CAPTURADO',
+      origen: 'M7',
+      ocurridoEn: new Date().toISOString(),
+      viajeId: tripId,
+      pagoId: randomUUID(),
+      destinatarios: [{ usuarioId: clienteX, rol: 'CLIENTE' }],
+      detalle: { importe: { monto: 4850.5, moneda: 'ARS' } },
+    },
+  });
+  check('Token con rol tarifas-be (M7) → 202 en POST /eventos', pago.status === 202, `HTTP ${pago.status}`);
+  await sleep(2500);
+  const receipt = items((await call('GET', `/comprobantes?viajeId=${tripId}`, { token: OP })).data)[0];
+  check('Comprobante GENERADO a partir del pago de M7', receipt?.estado === 'GENERADO', receipt?.codigoComprobante ?? 'sin comprobante');
+  const withPdf = (await mailpitMessagesTo(emailCliente)).filter((m) => (m.Attachments ?? 0) > 0);
+  check('El cliente recibió el comprobante PDF por email', withPdf.length >= 1, `${withPdf.length} correo(s) con adjunto`);
+
+  // 5. Reenvío: al contacto registrado, con enlace de descarga (contrato) y PDF adjunto
+  if (receipt) {
+    const resend = await call('POST', `/comprobantes/${receipt.comprobanteId}/reenvios`, {
+      token: OP,
+      headers: { 'Idempotency-Key': randomUUID() },
+      body: { canal: 'EMAIL' },
+    });
+    check('Reenvío → 202 ENVIADA al contacto registrado', resend.status === 202 && resend.data?.estado === 'ENVIADA', `HTTP ${resend.status}`);
+    await sleep(1000);
+    const latest = (await mailpitMessagesTo(emailCliente))[0];
+    const body = latest ? (await call('GET', `/api/v1/message/${latest.ID}`, { base: MAILPIT })).data : null;
+    const text = `${body?.Text ?? ''} ${body?.HTML ?? ''}`;
+    check('El reenvío incluye el enlace de descarga del comprobante', text.includes(`/api/v1/comprobantes/${receipt.comprobanteId}/pdf`));
+  }
+});
+
+await section('Reintento manual con un contacto conocido después de la falla (RF-8.6)', async () => {
+  const clienteZ = randomUUID();
+  const emailZ = `cliente-${clienteZ.slice(0, 8)}@ejemplo.test`;
+  const tripId = randomUUID();
+  await publishM6('DriverArrived', 'trip.arrived', tripId, { clientId: clienteZ, driverId: randomUUID() });
+  await sleep(2500);
+  const failedNotif = items((await call('GET', `/notificaciones?referenciaId=${tripId}&size=50`, { token: OP })).data)
+    .find((n) => n.destinatarioId === clienteZ);
+  check('Sin contacto: la notificación del cliente queda FALLIDA', failedNotif?.estado === 'FALLIDA', failedNotif?.estado ?? 'sin registro');
+  if (!failedNotif) return;
+
+  // El cliente entra a M8 con su token (por ejemplo, para generar su QR)
+  const clienteToken = await devToken('CLIENTE', clienteZ, emailZ);
+  await call('GET', '/tickets?page=0&size=1', { token: clienteToken });
+  await sleep(500);
+
+  const retry = await call('POST', `/notificaciones/${failedNotif.notificacionId}/reintentos`, {
+    token: OP,
+    headers: { 'Idempotency-Key': randomUUID() },
+  });
+  check('Reintento del operador → ENVIADA usando el contacto conocido', retry.status === 202 && retry.data?.estado === 'ENVIADA', `HTTP ${retry.status} ${retry.data?.estado ?? ''}`);
+  check('Mailpit recibió el reintento en el email del cliente', (await mailpitMessagesTo(emailZ)).length >= 1);
 });
 
 console.log(`\nResultado: ${passed} PASS, ${failed} FAIL`);

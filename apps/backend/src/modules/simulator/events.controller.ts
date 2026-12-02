@@ -28,6 +28,7 @@ import {
   IssuedReceipt,
   IssueReceiptUseCase,
 } from '../documents/application/use-cases/issue-receipt.use-case';
+import { ContactDirectoryService } from '../notifications/application/contact-directory.service';
 import {
   evaluateEventReceiptEligibility,
   isValidIsoCurrency,
@@ -212,6 +213,7 @@ export class EventsController {
     private readonly notificationsService: NotificationsService,
     private readonly issueReceiptUseCase: IssueReceiptUseCase,
     @Optional() private readonly redis?: RedisService,
+    @Optional() private readonly contactDirectory?: ContactDirectoryService,
   ) {}
 
   @Post()
@@ -316,6 +318,13 @@ export class EventsController {
       eventoId: dto.eventoId,
       recibidoEn,
     };
+
+    // 0. Agenda de contactos de M8: recordar los contactos informados y completar el email de
+    //    los destinatarios que llegan solo con usuarioId y rol (por ejemplo M6 o M7).
+    //    Se hace DESPUÉS del hash de idempotencia, así el cuerpo original no cambia.
+    if (this.contactDirectory) {
+      dto.destinatarios = await this.contactDirectory.completeRecipients(dto.destinatarios);
+    }
 
     // 1. Evitar repetir un mismo aviso terminal si el emisor reenvía el mismo hito con otro eventoId
     const tipoUpper = dto.tipo.toUpperCase();

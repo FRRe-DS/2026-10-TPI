@@ -2,7 +2,12 @@ import './node-buffer-compat';
 import { Injectable, Logger, Optional, UnauthorizedException } from '@nestjs/common';
 import * as jwt from 'jsonwebtoken';
 import { JwksClient } from 'jwks-rsa';
-import { AuthenticatedIdentity, CONTRACT_ROLES, JwtAuthConfig } from './auth.types';
+import {
+  AuthenticatedIdentity,
+  CONTRACT_ROLES,
+  DEFAULT_SERVICE_ROLE_ALIASES,
+  JwtAuthConfig,
+} from './auth.types';
 import { DevTokenProviderService } from './dev-token-provider.service';
 
 const SUPPORTED_ASYMMETRIC_ALGORITHMS = new Set<jwt.Algorithm>([
@@ -19,6 +24,7 @@ const SUPPORTED_ASYMMETRIC_ALGORITHMS = new Set<jwt.Algorithm>([
 
 const DEFAULT_ALGORITHMS: jwt.Algorithm[] = ['RS256', 'RS384', 'RS512', 'ES256'];
 const DEFAULT_KEYCLOAK_CLIENT_IDS = ['m8-notificaciones', 'notificaciones-be', 'grupo-10'];
+
 
 function parseCsvList(value?: string): string[] {
   if (!value) {
@@ -73,6 +79,7 @@ function toAudienceOption(values: string[]): string | [string, ...string[]] | un
 export function extractRolesFromVerifiedPayload(
   payload: Record<string, unknown>,
   configuredClientIds: string[] = DEFAULT_KEYCLOAK_CLIENT_IDS,
+  serviceRoleAliases: string[] = DEFAULT_SERVICE_ROLE_ALIASES,
 ): string[] {
   const roleSet = new Set<string>();
 
@@ -116,13 +123,38 @@ export function extractRolesFromVerifiedPayload(
     }
   }
 
+  // Equivalencia de roles de servicio del realm con el rol SERVICIO del contrato
+  const aliasSet = new Set(serviceRoleAliases.map((r) => r.trim().toUpperCase()));
+  if (!roleSet.has('SERVICIO') && Array.from(roleSet).some((r) => aliasSet.has(r))) {
+    roleSet.add('SERVICIO');
+  }
+
   return Array.from(roleSet);
+}
+
+/**
+ * Lee el claim estándar `email` de un payload YA VERIFICADO. Devuelve undefined si falta,
+ * no es una dirección plausible o el emisor declara `email_verified: false`.
+ */
+export function extractEmailFromVerifiedPayload(
+  payload: Record<string, unknown>,
+): string | undefined {
+  const raw = payload.email;
+  if (typeof raw !== 'string') return undefined;
+  if (payload.email_verified === false) return undefined;
+  const email = raw.trim();
+  if (email.length === 0 || email.length > 254) return undefined;
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : undefined;
 }
 
 export function loadJwtAuthConfigFromEnv(env: NodeJS.ProcessEnv = process.env): JwtAuthConfig {
   const issuerValues = parseCsvList(env.AUTH_JWT_ISSUER);
   const audienceValues = parseCsvList(env.AUTH_JWT_AUDIENCE);
   const clientIds = parseCsvList(env.AUTH_KEYCLOAK_CLIENT_IDS || env.AUTH_KEYCLOAK_CLIENT_ID);
+  const serviceRoleAliases =
+    env.AUTH_SERVICE_ROLE_ALIASES === undefined
+      ? [...DEFAULT_SERVICE_ROLE_ALIASES]
+      : parseCsvList(env.AUTH_SERVICE_ROLE_ALIASES).map((r) => r.toUpperCase());
 
   return {
     jwksUri: env.AUTH_JWKS_URI?.trim() || undefined,
@@ -130,6 +162,7 @@ export function loadJwtAuthConfigFromEnv(env: NodeJS.ProcessEnv = process.env): 
     audience: audienceValues.length <= 1 ? audienceValues[0] : audienceValues,
     algorithms: sanitizeAlgorithms(env.AUTH_JWT_ALGORITHMS),
     keycloakClientIds: clientIds.length > 0 ? clientIds : [...DEFAULT_KEYCLOAK_CLIENT_IDS],
+    serviceRoleAliases,
     jwksCacheMaxAgeMs: parsePositiveNumber(env.AUTH_JWKS_CACHE_MAX_AGE_MS, 600_000),
     jwksTimeoutMs: parsePositiveNumber(env.AUTH_JWKS_TIMEOUT_MS, 5_000),
     clockToleranceSeconds: parsePositiveNumber(env.AUTH_JWT_CLOCK_TOLERANCE_SECONDS, 5),
@@ -282,7 +315,9 @@ export class JwtAuthService {
     const roles = extractRolesFromVerifiedPayload(
       verifiedPayload as Record<string, unknown>,
       this.config.keycloakClientIds,
+      this.config.serviceRoleAliases ?? DEFAULT_SERVICE_ROLE_ALIASES,
     );
+    const email = extractEmailFromVerifiedPayload(verifiedPayload as Record<string, unknown>);
 
     const contractRoleSet = new Set<string>(CONTRACT_ROLES);
     const primaryRole = roles.find((r) => contractRoleSet.has(r)) ?? roles[0];
@@ -296,6 +331,7 @@ export class JwtAuthService {
       sub,
       roles,
       rol: primaryRole,
+      ...(email ? { email } : {}),
       azp,
       iss: typeof verifiedPayload.iss === 'string' ? verifiedPayload.iss : undefined,
       aud: verifiedPayload.aud,

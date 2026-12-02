@@ -43,6 +43,8 @@ export class PrismaNotificationLogRepository extends NotificationLogRepositoryPo
         status: log.status as any,
         retryCount: log.retryCount,
         lastError: log.lastError,
+        ...(log.channel ? { channel: log.channel as any } : {}),
+        ...(log.recipient ? { recipient: log.recipient } : {}),
       },
     });
   }

@@ -2,12 +2,14 @@ import './node-buffer-compat';
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import * as crypto from 'crypto';
 import * as jwt from 'jsonwebtoken';
-import { AppRole, CONTRACT_ROLES } from './auth.types';
+import { CONTRACT_ROLES, DEFAULT_SERVICE_ROLE_ALIASES } from './auth.types';
 
 export interface DevTokenRequest {
   sub?: string;
   role?: string;
   roles?: string[];
+  /** Claim estándar `email` (solo desarrollo: simula el email que Keycloak pone en el token). */
+  email?: string;
   expiresInSeconds?: number;
 }
 
@@ -16,7 +18,7 @@ export interface DevTokenResponse {
   token_type: 'Bearer';
   expires_in: number;
   sub: string;
-  roles: AppRole[];
+  roles: string[];
   iss: string;
   aud: string;
 }
@@ -152,18 +154,25 @@ export class DevTokenProviderService {
       rawRoles.push('OPERADOR');
     }
 
-    const validSet = new Set<string>(CONTRACT_ROLES);
-    const normalizedRoles: AppRole[] = [];
+    // Además de los roles del contrato, se admiten los roles de servicio del realm de la
+    // cátedra (viajes-be, tarifas-be, ...) para simular localmente sus cuentas de servicio.
+    const validRoles = [...CONTRACT_ROLES, ...DEFAULT_SERVICE_ROLE_ALIASES];
+    const validSet = new Set<string>(validRoles);
+    const normalizedRoles: string[] = [];
     for (const r of rawRoles) {
       if (!validSet.has(r)) {
         throw new BadRequestException(
-          `Rol de desarrollo inválido: ${r}. Roles admitidos: ${CONTRACT_ROLES.join(', ')}.`,
+          `Rol de desarrollo inválido: ${r}. Roles admitidos: ${validRoles.join(', ')}.`,
         );
       }
-      if (!normalizedRoles.includes(r as AppRole)) {
-        normalizedRoles.push(r as AppRole);
+      if (!normalizedRoles.includes(r)) {
+        normalizedRoles.push(r);
       }
     }
+    const email =
+      typeof request.email === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(request.email.trim())
+        ? request.email.trim()
+        : undefined;
 
     const sub =
       typeof request.sub === 'string' && request.sub.trim()
@@ -181,6 +190,7 @@ export class DevTokenProviderService {
         sub,
         roles: normalizedRoles,
         realm_access: { roles: normalizedRoles },
+        ...(email ? { email, email_verified: true } : {}),
         azp: 'm8-local-dev',
         nbf: nowSeconds,
       },

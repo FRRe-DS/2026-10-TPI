@@ -2,7 +2,9 @@
 
 Les armé esta guía para que los **9 integrantes** podamos trabajar de forma súper organizada, sin pisarnos ramas ni código, y con una arquitectura profesional y limpia para la materia.
 
-Todo el proyecto ya está estructurado como un **Monorepo** con NestJS, Arquitectura Hexagonal, TypeScript y **Supabase Cloud** para la base de datos (así nadie tiene que renegar instalando o levantando PostgreSQL en su máquina).
+Todo el proyecto ya está estructurado como un **Monorepo** con NestJS, Arquitectura Hexagonal, TypeScript y **PostgreSQL 16** levantado con Docker Compose.
+
+> **Actualización (diciembre 2026):** al principio usamos Supabase Cloud como base compartida. Hoy el proyecto corre con el Postgres local de `docker-compose.yml` (también el entorno de la presentación, `integracion/m6-grupo12/`). Supabase ya no se usa.
 
 ---
 
@@ -13,7 +15,7 @@ Todo el proyecto ya está estructurado como un **Monorepo** con NestJS, Arquitec
 3. **Tu cuenta de GitHub**: Asegúrate de tener acceso al repositorio oficial de la cátedra: `https://github.com/FRRe-DS/2026-10-TPI`.
 
 > 💡 **Nota sobre Docker**:  
-> **NO es obligatorio tener Docker.** Como usamos **Supabase Cloud**, todos nos conectamos a la misma base de datos en la nube directamente desde Node.js. Docker solo es opcional si alguien quiere levantar servicios adicionales como Mailpit o RabbitMQ en local.
+> **Docker es necesario**: la base (PostgreSQL), Redis, RabbitMQ y Mailpit se levantan con `docker compose up -d`. Ver `docs/PRUEBAS-LOCALES.md`.
 
 ---
 
@@ -46,7 +48,7 @@ Por seguridad de la nube, las claves y contraseñas de la base de datos **no se 
    ```bash
    cp .env.example .env
    ```
-2. **Abre el archivo `.env` y pega las variables que yo les voy a compartir por Microsoft Teams** (en el canal `#02-infra-supabase-github`). Ahí tendrán la cadena de conexión de Supabase y las configuraciones listas. No toquen nada más.
+2. Los valores de `.env.example` ya apuntan al Postgres local de Docker Compose. Si tenés otro Postgres ocupando el puerto 5432, usá `POSTGRES_PORT=5433` y ajustá `DATABASE_URL`/`DIRECT_URL` a ese puerto.
 
 #### Envío local de emails con Mailpit (opcional)
 
@@ -126,11 +128,11 @@ La respuesta del API de administración debe indicar `routed: true`. En los logs
 Actualmente **`EMAIL` es el único canal de entrega con proveedor implementado** (SMTP). Los canales `SMS` y `PUSH` no tienen proveedor configurado, y las notificaciones sin un email válido del destinatario quedan registradas como `FAILED` sin correos sintéticos ni reintentos automáticos. SMTP no ofrece entrega exactamente una vez: si el servidor acepta el correo y la conexión se pierde antes de confirmar el resultado, un reintento podría entregar un duplicado. El `Message-ID` estable y la deduplicación evitan duplicados en redeliveries confirmadas, pero no pueden eliminar esa limitación del protocolo.
 
 ### Paso 5: Generar el cliente de base de datos (Prisma)
-Una vez que tengas el `.env` con los datos de Supabase, ejecuta este comando para que TypeScript reconozca las tablas y modelos de la base de datos:
+Una vez que tengas el `.env` listo, ejecuta este comando para que TypeScript reconozca las tablas y modelos de la base de datos:
 ```bash
 npx prisma generate --schema=apps/backend/prisma/schema.prisma
 ```
-*(Opcional: Si quieres ver las tablas de Supabase en una interfaz web local, puedes correr `npm run prisma:studio` y abrir `http://localhost:5555`).*
+*(Opcional: Si quieres ver las tablas de la base en una interfaz web local, puedes correr `npm run prisma:studio` y abrir `http://localhost:5555`).*
 
 ---
 

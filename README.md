@@ -314,7 +314,7 @@ curl -X POST http://localhost:3000/api/v1/eventos \
 
 #### RabbitMQ y eventos nativos de M6 (`m6.events`)
 
-Además del exchange principal `urban_mobility_events` (M5, M7 y M9), el consumidor de M8 enlaza la cola durable `m8_notifications_queue` al exchange de M6 mediante las variables de entorno:
+M5, M7 y M9 informan sus hitos por HTTP (`POST /api/v1/eventos`), como fija el contrato; el exchange `urban_mobility_events` queda escuchado para cuando incorporen la mensajería. Además, el consumidor de M8 enlaza la cola durable `m8_notifications_queue` al exchange de M6 mediante las variables de entorno:
 
 ```dotenv
 RABBITMQ_M6_EXCHANGE="m6.events"

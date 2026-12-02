@@ -118,12 +118,12 @@ services:
       dockerfile: ./apps/frontend/Dockerfile
     container_name: g10_m8_frontend
     restart: unless-stopped
-    env_file:
-      - path: .env
-        required: false
+    # Solo variables VITE_* (públicas): el panel no necesita ni debe recibir los secretos
+    # del .env (base de datos, SMTP). Compose igual toma del .env los valores de abajo.
     environment:
       VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:3000/api/v1}
       VITE_MAILPIT_URL: ${VITE_MAILPIT_URL:-http://localhost:8025}
+      VITE_API_DOCS_URL: ${VITE_API_DOCS_URL:-http://localhost:3000/api/docs}
     ports:
       - '5173:5173'
     depends_on:

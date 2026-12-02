@@ -18,6 +18,7 @@
     "docker:up": "docker compose up -d --build",
     "docker:down": "docker compose down",
     "docker:logs": "docker compose logs -f",
+    "smoke": "node scripts/smoke/m8-smoke.mjs",
     "prisma:generate": "npm run prisma:generate --workspace=apps/backend",
     "prisma:migrate": "npm run prisma:migrate --workspace=apps/backend",
     "prisma:push": "npx prisma db push --schema=apps/backend/prisma/schema.prisma",

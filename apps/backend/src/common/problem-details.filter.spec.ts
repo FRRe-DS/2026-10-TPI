@@ -6,6 +6,7 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { ProblemDetailsFilter, resolveRequestId } from './problem-details.filter';
+import { QrReplacedException } from '../modules/documents/domain/exceptions/qr-replaced.exception';
 
 describe('ProblemDetailsFilter (RFC 9457 - Contrato Coordinado Definitivo M8)', () => {
   let filter: ProblemDetailsFilter;
@@ -120,6 +121,22 @@ describe('ProblemDetailsFilter (RFC 9457 - Contrato Coordinado Definitivo M8)', 
         status: 400,
         detail: 'El título es corto; Falta referencia',
         message: 'El título es corto; Falta referencia',
+      }),
+    );
+  });
+
+  it('debe mapear QrReplacedException y 409 /errores/qr-reemplazado según RFC 9457', () => {
+    const { host, status, json, setHeader } = createMockHost('/api/v1/qr/validaciones');
+    filter.catch(new QrReplacedException(), host);
+
+    expect(setHeader).toHaveBeenCalledWith('Content-Type', 'application/problem+json');
+    expect(status).toHaveBeenCalledWith(409);
+    expect(json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: '/errores/qr-reemplazado',
+        title: 'El QR fue reemplazado',
+        status: 409,
+        instance: '/api/v1/qr/validaciones',
       }),
     );
   });

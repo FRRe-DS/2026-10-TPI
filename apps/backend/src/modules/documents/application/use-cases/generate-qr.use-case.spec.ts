@@ -23,17 +23,30 @@ describe('GenerateQrUseCase (Unit Tests)', () => {
         ...data,
         isUsed: false,
         usedAt: null,
+        replacedAt: null,
         createdAt: new Date(),
       } as QrTokenRecord)),
+      saveAndReplacePrevious: jest.fn().mockImplementation(async (data) => ({
+        record: {
+          id: 'uuid-1',
+          ...data,
+          isUsed: false,
+          usedAt: null,
+          replacedAt: null,
+          createdAt: new Date(),
+        } as QrTokenRecord,
+        replacedTokens: [],
+      })),
       findByToken: jest.fn(),
       markAsUsed: jest.fn(),
     };
 
     mockRedis = {
       set: jest.fn().mockResolvedValue(undefined),
-      get: jest.fn(),
+      get: jest.fn().mockResolvedValue(null),
       getDel: jest.fn(),
       del: jest.fn(),
+      compareAndDel: jest.fn(),
     } as any;
 
     useCase = new GenerateQrUseCase(mockRepo, mockRedis);
@@ -54,7 +67,8 @@ describe('GenerateQrUseCase (Unit Tests)', () => {
     expect(recordQr).toHaveBeenCalledWith('generated');
 
     expect(mockRedis.set).toHaveBeenCalledWith(`qr:${result.token}`, expect.any(String), 120);
-    expect(mockRepo.save).toHaveBeenCalledWith(
+    expect(mockRedis.set).toHaveBeenCalledWith('trip:trip-abc:active_token', result.token, 120);
+    expect(mockRepo.saveAndReplacePrevious).toHaveBeenCalledWith(
       expect.objectContaining({
         tripId: 'trip-abc',
         passengerId: 'pass-xyz',
@@ -63,12 +77,74 @@ describe('GenerateQrUseCase (Unit Tests)', () => {
     );
   });
 
+  it('debe marcar el QR previo como REEMPLAZADO preservando su TTL remanente y sin resucitar expirados', async () => {
+    const prevExpiresAt = new Date(Date.now() + 1800 * 1000);
+    const expiredAt = new Date(Date.now() - 10_000);
+
+    mockRepo.saveAndReplacePrevious!.mockResolvedValueOnce({
+      record: {
+        id: 'uuid-new',
+        token: 'qr_trip-abc_new',
+        tripId: 'trip-abc',
+        passengerId: 'pass-xyz',
+        isUsed: false,
+        usedAt: null,
+        replacedAt: null,
+        expiresAt: new Date(Date.now() + 30 * 1000),
+        createdAt: new Date(),
+      },
+      replacedTokens: [
+        {
+          id: 'uuid-prev',
+          token: 'qr_trip-abc_prev',
+          tripId: 'trip-abc',
+          passengerId: 'pass-xyz',
+          isUsed: false,
+          usedAt: null,
+          replacedAt: new Date(),
+          expiresAt: prevExpiresAt,
+          createdAt: new Date(),
+        },
+        {
+          id: 'uuid-exp',
+          token: 'qr_trip-abc_exp',
+          tripId: 'trip-abc',
+          passengerId: 'pass-xyz',
+          isUsed: false,
+          usedAt: null,
+          replacedAt: new Date(),
+          expiresAt: expiredAt,
+          createdAt: new Date(),
+        },
+      ],
+    });
+
+    const result = await useCase.execute({
+      tripId: 'trip-abc',
+      passengerId: 'pass-xyz',
+      ttlSeconds: 30,
+    });
+
+    const prevSetCall = mockRedis.set.mock.calls.find((c) => c[0] === 'qr:qr_trip-abc_prev');
+    expect(prevSetCall).toBeDefined();
+    expect(JSON.parse(prevSetCall![1])).toMatchObject({
+      token: 'qr_trip-abc_prev',
+      estado: 'REEMPLAZADO',
+    });
+    // Preserva TTL remanente (~1800s), no lo pisa con los 30s del nuevo token
+    expect(prevSetCall![2]).toBeGreaterThan(1700);
+
+    // No resucita tokens ya expirados en Redis
+    expect(mockRedis.set.mock.calls.find((c) => c[0] === 'qr:qr_trip-abc_exp')).toBeUndefined();
+    expect(mockRedis.set).toHaveBeenCalledWith('trip:trip-abc:active_token', result.token, 30);
+  });
+
   it.each(['cache', 'persistence', 'rendering'] as const)(
     'registra una sola finalización fallida en %s, sin datos de la solicitud',
     async (stage) => {
       const failure = new Error('private failure details');
       if (stage === 'cache') mockRedis.set.mockRejectedValueOnce(failure);
-      if (stage === 'persistence') mockRepo.save.mockRejectedValueOnce(failure);
+      if (stage === 'persistence') mockRepo.saveAndReplacePrevious!.mockRejectedValueOnce(failure);
       const rendering = stage === 'rendering' ? jest.spyOn(require('qrcode'), 'toDataURL').mockRejectedValueOnce(failure) : undefined;
       try {
         await expect(useCase.execute({ tripId: 'trip-secret', passengerId: 'pass-secret' })).rejects.toBe(failure);

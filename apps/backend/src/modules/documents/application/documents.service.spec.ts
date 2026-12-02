@@ -5,6 +5,7 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { DocumentsService } from './documents.service';
+import { QrReplacedException } from '../domain/exceptions/qr-replaced.exception';
 import { GenerateQrUseCase } from './use-cases/generate-qr.use-case';
 import { VerifyQrUseCase } from './use-cases/verify-qr.use-case';
 import { ResendReceiptUseCase } from './use-cases/resend-receipt.use-case';
@@ -48,6 +49,13 @@ describe('DocumentsService - Fachada y Casos de Uso QR (RF-8.3 / RNF-08)', () =>
       del: jest.fn().mockImplementation(async (key: string) => {
         mockRedisStorage.delete(key);
       }),
+      compareAndDel: jest.fn().mockImplementation(async (key: string, expectedValue: string) => {
+        if (mockRedisStorage.get(key) === expectedValue) {
+          mockRedisStorage.delete(key);
+          return true;
+        }
+        return false;
+      }),
     };
 
     mockQrTokenRepo = {
@@ -59,11 +67,35 @@ describe('DocumentsService - Fachada y Casos de Uso QR (RF-8.3 / RNF-08)', () =>
           passengerId: data.passengerId,
           isUsed: data.isUsed ?? false,
           usedAt: null,
+          replacedAt: null,
           expiresAt: data.expiresAt,
           createdAt: new Date(),
         };
         mockTokensDb.set(data.token, record);
         return record;
+      }),
+      saveAndReplacePrevious: jest.fn().mockImplementation(async (data: QrTokenData) => {
+        const now = new Date();
+        const replacedTokens: QrTokenRecord[] = [];
+        for (const item of mockTokensDb.values()) {
+          if (item.tripId === data.tripId && !item.isUsed && !item.replacedAt) {
+            item.replacedAt = now;
+            replacedTokens.push({ ...item });
+          }
+        }
+        const record: QrTokenRecord = {
+          id: 'token-uuid-' + Date.now(),
+          token: data.token,
+          tripId: data.tripId,
+          passengerId: data.passengerId,
+          isUsed: data.isUsed ?? false,
+          usedAt: null,
+          replacedAt: null,
+          expiresAt: data.expiresAt,
+          createdAt: now,
+        };
+        mockTokensDb.set(data.token, record);
+        return { record, replacedTokens };
       }),
       findByToken: jest.fn().mockImplementation(async (token: string): Promise<QrTokenRecord | null> => {
         const item = mockTokensDb.get(token);
@@ -71,7 +103,7 @@ describe('DocumentsService - Fachada y Casos de Uso QR (RF-8.3 / RNF-08)', () =>
       }),
       markAsUsed: jest.fn().mockImplementation(async (token: string, usedAt?: Date): Promise<boolean> => {
         const item = mockTokensDb.get(token);
-        if (!item || item.isUsed) {
+        if (!item || item.isUsed || item.replacedAt) {
           return false;
         }
         item.isUsed = true;
@@ -153,7 +185,7 @@ describe('DocumentsService - Fachada y Casos de Uso QR (RF-8.3 / RNF-08)', () =>
         300,
       );
 
-      expect(mockQrTokenRepo.save).toHaveBeenCalledWith(
+      expect(mockQrTokenRepo.saveAndReplacePrevious).toHaveBeenCalledWith(
         expect.objectContaining({
           token: result.token,
           tripId: 'trip-12345',
@@ -305,6 +337,36 @@ describe('DocumentsService - Fachada y Casos de Uso QR (RF-8.3 / RNF-08)', () =>
         expect(rejected[0].reason).toBeInstanceOf(GoneException);
         expect((rejected[0].reason as GoneException).getStatus()).toBe(410);
       }
+    });
+
+    it('debe invalidar el QR anterior (QrReplacedException) al emitir uno nuevo y mantener el reemplazo incluso si Redis pierde caché', async () => {
+      const qrA = await service.generateQr({
+        tripId: 'trip-replace-flow',
+        passengerId: 'pass-1',
+        ttlSeconds: 3600,
+      });
+
+      const qrB = await service.generateQr({
+        tripId: 'trip-replace-flow',
+        passengerId: 'pass-1',
+        ttlSeconds: 30,
+      });
+
+      await expect(
+        service.verifyQr({ token: qrA.token, tripId: 'trip-replace-flow' }),
+      ).rejects.toThrow(QrReplacedException);
+
+      // Simular pérdida total de Redis: qrA sigue rechazándose gracias a PostgreSQL (replacedAt)
+      mockRedisStorage.clear();
+      await expect(
+        service.verifyQr({ token: qrA.token, tripId: 'trip-replace-flow' }),
+      ).rejects.toThrow(QrReplacedException);
+
+      const verifiedB = await service.verifyQr({
+        token: qrB.token,
+        tripId: 'trip-replace-flow',
+      });
+      expect(verifiedB.valid).toBe(true);
     });
   });
 });

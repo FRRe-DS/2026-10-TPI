@@ -9,6 +9,7 @@ import {
 } from '@nestjs/common';
 import { DocumentsController } from './documents.controller';
 import { DocumentsService } from '../../application/documents.service';
+import { QrReplacedException } from '../../domain/exceptions/qr-replaced.exception';
 import { GenerateReceiptPdfUseCase } from '../../application/use-cases/generate-receipt-pdf.use-case';
 import { RegisterReceiptUseCase } from '../../application/use-cases/register-receipt.use-case';
 import { RegisterReceiptDto } from '../../application/dto/documents.dto';
@@ -292,30 +293,24 @@ describe('DocumentsController (RF-8.3, RF-8.4, RF-8.5)', () => {
       ).rejects.toThrow(UnprocessableEntityException);
     });
 
-    it('POST /qr/validaciones debe rechazar con 409 REEMPLAZADO cuando se generó un nuevo QR para el mismo viaje', async () => {
-      (documentsService.generateQr as jest.Mock)
-        .mockResolvedValueOnce({
-          token: 'qr_trip-replace_old',
-          qrDataUrl: 'data:image/png;base64,old',
-          expiresAt: new Date(Date.now() + 60000).toISOString(),
-          tripId: 'trip-replace',
-          ttlSeconds: 300,
-        })
-        .mockResolvedValueOnce({
-          token: 'qr_trip-replace_new',
-          qrDataUrl: 'data:image/png;base64,new',
-          expiresAt: new Date(Date.now() + 60000).toISOString(),
-          tripId: 'trip-replace',
-          ttlSeconds: 300,
-        });
-
-      await controller.generarQrViaje('trip-replace', { clienteId: 'usr-1' });
-      await controller.generarQrViaje('trip-replace', { clienteId: 'usr-1' });
+    it('POST /qr/validaciones debe rechazar con 409 REEMPLAZADO cuando el servicio lanza QrReplacedException', async () => {
+      (documentsService.verifyQr as jest.Mock).mockRejectedValueOnce(new QrReplacedException());
 
       await expect(
         controller.validarQrUnificado({
           token: 'qr_trip-replace_old',
           viajeId: 'trip-replace',
+        }),
+      ).rejects.toThrow(ConflictException);
+    });
+
+    it('POST /documents/qr/verify debe traducir QrReplacedException a ConflictException (409)', async () => {
+      (documentsService.verifyQr as jest.Mock).mockRejectedValueOnce(new QrReplacedException());
+
+      await expect(
+        controller.verifyQr({
+          token: 'qr_trip-replace_old',
+          tripId: 'trip-replace',
         }),
       ).rejects.toThrow(ConflictException);
     });

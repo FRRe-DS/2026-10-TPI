@@ -72,6 +72,7 @@ model QrVerificationToken {
   passengerId String
   isUsed      Boolean   @default(false)
   usedAt      DateTime?
+  replacedAt  DateTime?
   expiresAt   DateTime
   createdAt   DateTime  @default(now())
 

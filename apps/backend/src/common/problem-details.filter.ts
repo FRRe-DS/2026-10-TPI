@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { Request, Response } from 'express';
 import * as crypto from 'crypto';
+import { QrReplacedException } from '../modules/documents/domain/exceptions/qr-replaced.exception';
 
 const VALID_REQUEST_ID = /^[A-Za-z0-9._-]{1,128}$/;
 
@@ -64,13 +65,15 @@ export class ProblemDetailsFilter implements ExceptionFilter {
     const rawStatus =
       exception instanceof HttpException
         ? exception.getStatus()
-        : typeof (exception as any)?.status === 'number'
-          ? (exception as any).status
-          : typeof (exception as any)?.statusCode === 'number'
-            ? (exception as any).statusCode
-            : (exception as any)?.type === 'entity.too.large'
-              ? HttpStatus.PAYLOAD_TOO_LARGE
-              : HttpStatus.INTERNAL_SERVER_ERROR;
+        : exception instanceof QrReplacedException
+          ? HttpStatus.CONFLICT
+          : typeof (exception as any)?.status === 'number'
+            ? (exception as any).status
+            : typeof (exception as any)?.statusCode === 'number'
+              ? (exception as any).statusCode
+              : (exception as any)?.type === 'entity.too.large'
+                ? HttpStatus.PAYLOAD_TOO_LARGE
+                : HttpStatus.INTERNAL_SERVER_ERROR;
 
     const status =
       rawStatus >= 400 && rawStatus <= 599
@@ -78,7 +81,15 @@ export class ProblemDetailsFilter implements ExceptionFilter {
         : HttpStatus.INTERNAL_SERVER_ERROR;
 
     const exceptionResponse =
-      exception instanceof HttpException ? exception.getResponse() : null;
+      exception instanceof HttpException
+        ? exception.getResponse()
+        : exception instanceof QrReplacedException
+          ? {
+              type: exception.type,
+              title: exception.title,
+              detail: exception.message,
+            }
+          : null;
 
     let detail = 'Ocurrió un error inesperado al procesar la solicitud.';
     let errorName = HttpStatus[status] || 'Internal Server Error';

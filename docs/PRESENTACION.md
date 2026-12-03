@@ -164,6 +164,8 @@ conduce el paso del guion indicado. Qué leer, en qué orden y qué preguntas es
   y el cliente no participa, `403`; `notifications/application/trip-participants.service.ts`)
 - ¿Por qué el simulador está apagado? (`/simulator/*` completa datos ficticios; solo con
   `M8_SIMULATOR_ENABLED=true` y nunca en producción. Los hitos reales entran por `POST /eventos`)
+- ¿Cómo se asegura que las rutas respeten el contrato? (`common/auth/contract-routes.spec.ts`
+  compara cada ruta y sus roles con `openapi.yml`; si alguien agrega una de más, el test falla)
 - ¿Cómo se filtra y pagina `GET /notificaciones`? (en la base, con el total real; `tipoEvento`
   se guarda en `NotificationLog.eventType`)
 - ¿Por qué arquitectura hexagonal? (puertos en `domain/ports`, adaptadores intercambiables:

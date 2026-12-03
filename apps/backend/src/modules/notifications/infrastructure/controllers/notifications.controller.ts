@@ -23,10 +23,7 @@ import {
 import { Response } from 'express';
 import * as crypto from 'crypto';
 import { NotificationsService } from '../../application/notifications.service';
-import {
-  EnviarNotificacionUnificadaDto,
-  SendNotificationDto,
-} from '../../application/dto/send-notification.dto';
+import { EnviarNotificacionUnificadaDto } from '../../application/dto/send-notification.dto';
 import { RedisService } from '../../../../common/redis.service';
 import {
   checkIdempotency,
@@ -45,50 +42,6 @@ export class NotificationsController {
     private readonly notificationsService: NotificationsService,
     @Optional() private readonly redis?: RedisService,
   ) {}
-
-  // ─── Rutas Originales G10 (Retrocompatibilidad Frontend y Tests) ────────────
-
-  @Post('notifications/send')
-  @Roles('OPERADOR', 'SERVICIO')
-  @ApiOperation({ summary: 'Enviar una notificación inmediata (RF-8.1, RF-8.2)' })
-  @ApiBody({ type: SendNotificationDto })
-  @ApiResponse({
-    status: 201,
-    description: 'Intento registrado; status indica si el envío fue exitoso',
-    schema: {
-      type: 'object',
-      properties: {
-        success: { type: 'boolean', example: true },
-        id: { type: 'string', example: 'notification-uuid' },
-        status: {
-          type: 'string',
-          enum: ['SENT', 'FAILED'],
-          example: 'SENT',
-        },
-      },
-    },
-  })
-  @ApiResponse({ status: 400, description: 'Datos de la notificación inválidos' })
-  @ApiResponse({ status: 401, description: 'No autenticado' })
-  @ApiResponse({ status: 403, description: 'Sin permiso' })
-  @ApiResponse({
-    status: 500,
-    description: 'No se pudo registrar el intento de notificación',
-  })
-  async send(@Body() dto: SendNotificationDto) {
-    return this.notificationsService.send(dto);
-  }
-
-  @Get('notifications/logs')
-  @Roles('OPERADOR', 'SERVICIO')
-  @ApiOperation({ summary: 'Consultar el historial y estado de notificaciones enviadas (RF-8.6)' })
-  @ApiQuery({ name: 'recipient', required: false })
-  @ApiQuery({ name: 'status', required: false, enum: ['PENDING', 'SENT', 'FAILED'] })
-  @ApiResponse({ status: 401, description: 'No autenticado' })
-  @ApiResponse({ status: 403, description: 'Sin permiso' })
-  async getLogs(@Query('recipient') recipient?: string, @Query('status') status?: string) {
-    return this.notificationsService.getLogs(recipient, status);
-  }
 
   // ─── Rutas Canónicas del Contrato Coordinado Definitivo (G10 + G7) ──────────
 
@@ -161,6 +114,7 @@ export class NotificationsController {
   @ApiQuery({ name: 'tipoEvento', required: false, enum: TIPOS_EVENTO })
   @ApiQuery({ name: 'page', required: false })
   @ApiQuery({ name: 'size', required: false })
+  @ApiResponse({ status: 200, description: 'Página de notificaciones' })
   @ApiResponse({ status: 401, description: 'No autenticado' })
   @ApiResponse({ status: 403, description: 'Sin permiso (requiere OPERADOR o SERVICIO)' })
   async listarNotificaciones(
@@ -207,8 +161,10 @@ export class NotificationsController {
   @ApiParam({ name: 'notificacionId', description: 'UUID de la notificación' })
   @ApiQuery({ name: 'page', required: false })
   @ApiQuery({ name: 'size', required: false })
+  @ApiResponse({ status: 200, description: 'Página de intentos de entrega' })
   @ApiResponse({ status: 401, description: 'No autenticado' })
   @ApiResponse({ status: 403, description: 'Sin permiso' })
+  @ApiResponse({ status: 404, description: 'No encontrado' })
   async listarIntentos(
     @Param('notificacionId') notificacionId: string,
     @Query('page') page?: string,
@@ -233,6 +189,7 @@ export class NotificationsController {
   @ApiResponse({ status: 403, description: 'Sin permiso (requiere rol OPERADOR)' })
   @ApiResponse({ status: 404, description: 'No encontrado' })
   @ApiResponse({ status: 409, description: 'Solo se puede reintentar una notificación en FALLIDA' })
+  @ApiResponse({ status: 422, description: 'Conflicto de idempotencia' })
   async reintentarNotificacion(
     @Param('notificacionId') notificacionId: string,
     @Headers('idempotency-key') idempotencyKey?: string,

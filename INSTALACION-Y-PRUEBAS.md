@@ -168,7 +168,11 @@ node integracion/m6-grupo12/token.mjs operador1 | clip
 | `operador1` | OPERADOR | Operador de soporte |
 | `M5`, `M6`, `M7`, `M9` | SERVICIO | Cuentas de servicio de otros módulos |
 
-**Usar un token en Swagger.** En http://localhost:3000/api/docs, botón **Authorize**: pegar
+**Entrar en Swagger sin copiar tokens.** La barra de arriba de http://localhost:3000/api/docs tiene
+botones para entrar como `cliente1`, `conductor1`, `operador1` o `M6`, y muestra la sesión activa.
+Son tokens de desarrollo de M8, duran 1 hora y dejan de servir si se reinicia M8.
+
+**Usar un token real de Keycloak en Swagger.** En http://localhost:3000/api/docs, botón **Authorize**: pegar
 el token (sin la palabra `Bearer`), luego *Authorize* y *Close*. Para cambiar de cuenta, volver
 a *Authorize*, *Logout* y pegar el nuevo token. Los tokens vencen a los 5 minutos: si una llamada
 da 401, pedir uno nuevo.

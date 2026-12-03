@@ -49,7 +49,7 @@ async function load(env = {}) {
   }
 
   const context = createContext({
-    __ENV: { ACCESS_TOKEN: token, CLIENT_ID: clientId, ...env },
+    __ENV: { ACCESS_TOKEN: token, OPERATOR_TOKEN: 'operator-token', CLIENT_ID: clientId, ...env },
     crypto: { randomUUID: () => `00000000-0000-4000-8000-${String(++nextUuid).padStart(12, '0')}` },
     Date: { now: () => clock.now },
   });
@@ -142,7 +142,7 @@ test('completes four linked requests with a single token and records module metr
         call.url,
         `http://localhost:3000${route.replace('{viajeId}', viajeId).replace('{notificacionId}', notificacionId)}`,
       );
-      assert.equal(call.params.headers.Authorization, `Bearer ${token}`);
+      assert.equal(call.params.headers.Authorization, `Bearer ${index === 2 ? 'operator-token' : token}`);
       assert.equal(call.params.redirects, 0);
       assert.equal(call.params.responseCallback, expected);
       assert.equal(call.params.responseType, 'text');
@@ -163,6 +163,7 @@ test('completes four linked requests with a single token and records module metr
 
 test('fails startup without ACCESS_TOKEN and defaults CLIENT_ID to k6-client', async () => {
   await assert.rejects(load({ ACCESS_TOKEN: '' }), /ACCESS_TOKEN/);
+  await assert.rejects(load({ OPERATOR_TOKEN: '' }), /OPERATOR_TOKEN/);
   const harness = await load({ CLIENT_ID: '' });
   mixedResponses(harness);
   harness.run();

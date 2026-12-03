@@ -703,7 +703,7 @@ describe('Autenticación JWT criptográfica con JWKS y RBAC (Keycloak + Contrato
         .expect(200);
     });
 
-    it('permite el rol de servicio notificaciones-be (Keycloak client_credentials) en endpoints protegidos', async () => {
+    it('notificaciones-be (cuenta de servicio de M8) vale SERVICIO y no saltea los permisos', async () => {
       const m8BackendToken = signToken({
         sub: 'service-account-grupo-10',
         realm_access: { roles: ['notificaciones-be'] },
@@ -715,10 +715,17 @@ describe('Autenticación JWT criptográfica con JWKS y RBAC (Keycloak + Contrato
         .send(validEventoBody)
         .expect(202);
 
+      for (const path of ['/api/v1/comprobantes', '/api/v1/tickets']) {
+        await request(app.getHttpServer())
+          .get(path)
+          .set('Authorization', `Bearer ${m8BackendToken}`)
+          .expect(403);
+      }
       await request(app.getHttpServer())
-        .get('/api/v1/comprobantes')
+        .post('/api/v1/notificaciones')
         .set('Authorization', `Bearer ${m8BackendToken}`)
-        .expect(200);
+        .send({ destinatario: 'a@b.com', asunto: 'x', mensaje: 'y' })
+        .expect(403);
     });
   });
 

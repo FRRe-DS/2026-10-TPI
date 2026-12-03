@@ -43,6 +43,7 @@ export default function App() {
 
   // ─── Notificaciones (RF-8.1, RF-8.6) ──────────────────────────────────────────
   const [notifications, setNotifications] = useState<any[]>([]);
+  const [notifTotal, setNotifTotal] = useState(0);
   const [notifFilterStatus, setNotifFilterStatus] = useState<string>('ALL');
   const [notifFilterRecipient, setNotifFilterRecipient] = useState<string>('');
   const [loadingNotifs, setLoadingNotifs] = useState(false);
@@ -54,7 +55,7 @@ export default function App() {
     subject: '',
     content: '',
     referenceId: '',
-    referenceType: 'TRIP',
+    referenceType: 'VIAJE',
   });
   const [directNotifMsg, setDirectNotifMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
@@ -67,7 +68,6 @@ export default function App() {
   const [receiptRegisterResult, setReceiptRegisterResult] = useState<any>(null);
   const [downloadTripId, setDownloadTripId] = useState('trip-demo-9921');
   const [resendTripId, setResendTripId] = useState('trip-demo-9921');
-  const [resendEmail, setResendEmail] = useState('reenvio.destino@ejemplo.com');
   const [resendResult, setResendResult] = useState<any>(null);
   const [resendLoading, setResendLoading] = useState(false);
 
@@ -190,20 +190,19 @@ export default function App() {
   // ─── Carga de Notificaciones desde PostgreSQL (RF-8.6) ──────────────────────────
   const fetchNotifications = useCallback(async () => {
     setLoadingNotifs(true);
-    setDirectNotifMsg(null);
     try {
-      const params = new URLSearchParams();
+      const params = new URLSearchParams({ size: '100' });
       if (notifFilterStatus && notifFilterStatus !== 'ALL') {
-        params.append('status', notifFilterStatus);
+        params.append('estado', notifFilterStatus);
       }
       if (notifFilterRecipient.trim()) {
-        params.append('recipient', notifFilterRecipient.trim());
+        params.append('destinatarioId', notifFilterRecipient.trim());
       }
-      const query = params.toString() ? `?${params.toString()}` : '';
-      const res = await authenticatedFetch(API_BASE, `${API_BASE}/notifications/logs${query}`, {}, 'OPERADOR');
+      const res = await authenticatedFetch(API_BASE, `${API_BASE}/notificaciones?${params}`, {}, 'OPERADOR');
       if (res.ok) {
         const data = await res.json();
-        setNotifications(Array.isArray(data) ? data : []);
+        setNotifications(Array.isArray(data.items) ? data.items : []);
+        setNotifTotal(data.totalElementos ?? 0);
       }
     } catch {
       // Si falla la conexión directa, se mantiene el estado
@@ -257,34 +256,34 @@ export default function App() {
     setDirectNotifMsg(null);
     try {
       const payload: any = {
-        channel: directNotif.channel,
-        recipient: directNotif.recipient.trim(),
-        subject: directNotif.subject.trim(),
-        content: directNotif.content.trim(),
+        canal: directNotif.channel,
+        destinatario: directNotif.recipient.trim(),
+        asunto: directNotif.subject.trim(),
+        mensaje: directNotif.content.trim(),
       };
       if (directNotif.referenceId.trim()) {
-        payload.referenceId = directNotif.referenceId.trim();
-        payload.referenceType = directNotif.referenceType;
+        payload.referencia = { tipo: directNotif.referenceType, id: directNotif.referenceId.trim() };
       }
-      const res = await authenticatedFetch(API_BASE, `${API_BASE}/notifications/send`, {
+      const res = await authenticatedFetch(API_BASE, `${API_BASE}/notificaciones`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': createSimulatorId() },
         body: JSON.stringify(payload),
       });
       const data = await res.json();
-      if (res.ok && data.success) {
-        setDirectNotifMsg({ type: 'success', text: `Notificación enviada a ${directNotif.recipient}. Estado: ${data.status}` });
+      if (res.ok && data.estado === 'ENVIADA') {
+        setDirectNotifMsg({ type: 'success', text: `Notificación enviada a ${directNotif.recipient}. Estado: ${data.estado}` });
         setDirectNotif({
           channel: 'EMAIL',
           recipient: '',
           subject: '',
           content: '',
           referenceId: '',
-          referenceType: 'TRIP',
+          referenceType: 'VIAJE',
         });
         fetchNotifications();
       } else {
-        setDirectNotifMsg({ type: 'error', text: data.message || 'Error al enviar la notificación.' });
+        setDirectNotifMsg({ type: 'error', text: data.detail || 'La notificación no se pudo entregar.' });
+        fetchNotifications();
       }
     } catch {
       setDirectNotifMsg({ type: 'error', text: 'Error de conexión con el backend.' });
@@ -296,16 +295,15 @@ export default function App() {
     e.preventDefault();
     setReceiptRegisterResult(null);
     try {
-      const res = await authenticatedFetch(API_BASE, `${API_BASE}/documents/receipts`, {
+      const res = await authenticatedFetch(API_BASE, `${API_BASE}/comprobantes`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          tripId: receiptTripId.trim(),
-          passengerId: receiptPassengerId.trim(),
-          passengerEmail: receiptEmail.trim(),
-          amount: parseFloat(receiptAmount) || 1000,
-          currency: 'ARS',
-          driverName: receiptDriver.trim(),
+          viajeId: receiptTripId.trim(),
+          clienteId: receiptPassengerId.trim(),
+          clienteEmail: receiptEmail.trim(),
+          importe: { monto: parseFloat(receiptAmount) || 1000, moneda: 'ARS' },
+          conductorNombre: receiptDriver.trim(),
         }),
       });
       const data = await res.json();
@@ -314,7 +312,7 @@ export default function App() {
         setDownloadTripId(receiptTripId.trim());
         setResendTripId(receiptTripId.trim());
       } else {
-        setReceiptRegisterResult({ success: false, message: Array.isArray(data.message) ? data.message.join(', ') : data.message });
+        setReceiptRegisterResult({ success: false, message: data.detail || 'No se pudo registrar el comprobante.' });
       }
     } catch {
       setReceiptRegisterResult({ success: false, message: 'Fallo de conexión al registrar comprobante.' });
@@ -322,7 +320,7 @@ export default function App() {
   };
 
   const handleDownloadPdf = (tripIdToDownload: string) => {
-    const url = `${API_BASE}/documents/receipts/${encodeURIComponent(tripIdToDownload.trim())}/download`;
+    const url = `${API_BASE}/comprobantes/${encodeURIComponent(tripIdToDownload.trim())}/pdf`;
     void openAuthenticatedPdf(API_BASE, url, `comprobante-${tripIdToDownload.trim()}.pdf`);
   };
 
@@ -331,23 +329,21 @@ export default function App() {
     setResendResult(null);
     setResendLoading(true);
     try {
-      const res = await authenticatedFetch(API_BASE, `${API_BASE}/documents/receipts/resend`, {
+      const url = `${API_BASE}/comprobantes/${encodeURIComponent(resendTripId.trim())}/reenvios`;
+      const res = await authenticatedFetch(API_BASE, url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          tripId: resendTripId.trim(),
-          email: resendEmail.trim(),
-        }),
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': createSimulatorId() },
+        body: JSON.stringify({ canal: 'EMAIL' }),
       });
       const data = await res.json();
-      if (res.ok && data.success) {
+      if (res.ok && data.estado === 'ENVIADA') {
         setResendResult({
           success: true,
-          message: `Comprobante ${data.receiptCode} reenviado exitosamente a ${data.sentTo} con adjunto PDF.`,
+          message: `Comprobante ${data.codigoComprobante} reenviado exitosamente a ${data.destinatario} con adjunto PDF.`,
         });
         fetchNotifications();
       } else {
-        setResendResult({ success: false, message: data.message || 'Error en el reenvío del comprobante.' });
+        setResendResult({ success: false, message: data.detail || 'Error en el reenvío del comprobante.' });
       }
     } catch {
       setResendResult({ success: false, message: 'Error de conexión con el servicio de correo.' });
@@ -803,7 +799,7 @@ export default function App() {
                 </div>
                 <div className="glass-card stat-item">
                   <span className="stat-label">Notificaciones Registradas</span>
-                  <span className="stat-value" style={{ color: '#10b981' }}>{notifications.length}</span>
+                  <span className="stat-value" style={{ color: '#10b981' }}>{notifTotal}</span>
                 </div>
                 <div className="glass-card stat-item">
                   <span className="stat-label">Estado de la Base de Datos</span>
@@ -884,7 +880,7 @@ export default function App() {
             <div className="grid grid-cols-1 lg:grid-cols-[1fr_360px] gap-6 w-full min-w-0">
               <div className="glass-card min-w-0">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
-                  <h3 style={{ fontSize: '18px' }}>Auditoría y Logs de Envíos en PostgreSQL ({notifications.length})</h3>
+                  <h3 style={{ fontSize: '18px' }}>Auditoría y Logs de Envíos en PostgreSQL ({notifTotal})</h3>
                   <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
                     <select
                       className="form-select flex-1 sm:flex-initial"
@@ -893,9 +889,9 @@ export default function App() {
                       onChange={(e) => setNotifFilterStatus(e.target.value)}
                     >
                       <option value="ALL">Todos los Estados</option>
-                      <option value="SENT">SENT (Exitosos)</option>
-                      <option value="FAILED">FAILED (Fallidos)</option>
-                      <option value="PENDING">PENDING</option>
+                      <option value="ENVIADA">ENVIADA</option>
+                      <option value="FALLIDA">FALLIDA</option>
+                      <option value="PENDIENTE">PENDIENTE</option>
                     </select>
                     <input
                       className="form-input flex-1 sm:w-40 sm:flex-initial"
@@ -934,7 +930,7 @@ export default function App() {
                       <tr>
                         <th>Canal</th>
                         <th>Destinatario</th>
-                        <th>Asunto & Contenido</th>
+                        <th>Asunto y motivo de falla</th>
                         <th>Ref</th>
                         <th>Estado</th>
                         <th>Reintentos</th>
@@ -951,49 +947,49 @@ export default function App() {
                         </tr>
                       ) : (
                         notifications.map((n) => (
-                          <tr key={n.id}>
+                          <tr key={n.notificacionId}>
                             <td>
-                              <span className="badge badge-info">{n.channel}</span>
+                              <span className="badge badge-info">{n.canal}</span>
                             </td>
                             <td style={{ fontWeight: 500, fontSize: '13px' }}>{n.recipient}</td>
                             <td>
-                              <div style={{ fontWeight: 600 }}>{n.subject}</div>
-                              <div style={{ fontSize: '12px', color: '#9ca3af', maxWidth: '280px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                                {n.content}
-                              </div>
+                              <div style={{ fontWeight: 600 }}>{n.asunto}</div>
+                              {n.ultimoError && (
+                                <div style={{ fontSize: '12px', color: '#ef4444', maxWidth: '280px' }}>{n.ultimoError}</div>
+                              )}
                             </td>
                             <td>
-                              {n.referenceId ? (
+                              {n.referencia ? (
                                 <span className="badge badge-secondary" style={{ fontSize: '10px' }}>
-                                  {n.referenceType || 'REF'}: {n.referenceId}
+                                  {n.referencia.tipo}: {n.referencia.id}
                                 </span>
                               ) : (
                                 <span style={{ color: '#6b7280', fontSize: '11px' }}>-</span>
                               )}
                             </td>
                             <td>
-                              <span className={`badge ${n.status === 'SENT' ? 'badge-success' : n.status === 'FAILED' ? 'badge-danger' : 'badge-warning'}`}>
-                                {n.status}
+                              <span className={`badge ${n.estado === 'ENVIADA' ? 'badge-success' : n.estado === 'FALLIDA' ? 'badge-danger' : 'badge-warning'}`}>
+                                {n.estado}
                               </span>
                             </td>
                             <td style={{ textAlign: 'center', fontSize: '12px', color: n.retryCount > 0 ? '#f59e0b' : '#9ca3af' }}>
                               {n.retryCount || 0}
                             </td>
                             <td style={{ color: '#9ca3af', fontSize: '11px' }}>
-                              {new Date(n.createdAt).toLocaleTimeString()}
+                              {new Date(n.creadoEn).toLocaleTimeString()}
                             </td>
                             <td>
-                              {n.status === 'FAILED' ? (
+                              {n.estado === 'FALLIDA' ? (
                                 <button
                                   type="button"
                                   className="btn btn-secondary btn-sm"
                                   style={{ padding: '3px 8px', fontSize: '11px' }}
                                   disabled={retryingNotifId !== null}
-                                  onClick={() => handleRetryNotification(n.id)}
-                                  aria-label={`Reintentar notificación ${n.id}`}
+                                  onClick={() => handleRetryNotification(n.notificacionId)}
+                                  aria-label={`Reintentar notificación ${n.notificacionId}`}
                                 >
-                                  <RefreshCw size={12} className={retryingNotifId === n.id ? 'spin' : ''} />
-                                  {retryingNotifId === n.id ? 'Reintentando...' : 'Reintentar'}
+                                  <RefreshCw size={12} className={retryingNotifId === n.notificacionId ? 'spin' : ''} />
+                                  {retryingNotifId === n.notificacionId ? 'Reintentando...' : 'Reintentar'}
                                 </button>
                               ) : (
                                 <span style={{ color: '#6b7280', fontSize: '11px' }}>-</span>
@@ -1213,29 +1209,17 @@ export default function App() {
                     <Mail size={18} /> Reenviar Comprobante con PDF Adjunto (RF-8.5)
                   </h3>
                   <p style={{ color: '#9ca3af', fontSize: '13px', marginBottom: '14px' }}>
-                    Regenera el PDF con la fecha y código originales y lo despacha como archivo adjunto al correo indicado a través de Nodemailer / Mailpit.
+                    Regenera el PDF con la fecha y código originales y lo despacha como archivo adjunto al email registrado del cliente a través de Nodemailer / Mailpit.
                   </p>
                   <form onSubmit={handleResendReceipt} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3">
-                      <div className="form-group">
-                        <label className="form-label">ID del Viaje</label>
-                        <input
-                          className="form-input"
-                          required
-                          value={resendTripId}
-                          onChange={(e) => setResendTripId(e.target.value)}
-                        />
-                      </div>
-                      <div className="form-group">
-                        <label className="form-label">Email de Destino</label>
-                        <input
-                          className="form-input"
-                          type="email"
-                          required
-                          value={resendEmail}
-                          onChange={(e) => setResendEmail(e.target.value)}
-                        />
-                      </div>
+                    <div className="form-group">
+                      <label className="form-label">ID del Viaje</label>
+                      <input
+                        className="form-input"
+                        required
+                        value={resendTripId}
+                        onChange={(e) => setResendTripId(e.target.value)}
+                      />
                     </div>
                     <button type="submit" className="btn btn-primary" disabled={resendLoading}>
                       <Send size={16} /> {resendLoading ? 'Enviando correo...' : 'Reenviar Comprobante por Email'}

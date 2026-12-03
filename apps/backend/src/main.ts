@@ -10,6 +10,8 @@ import {
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 import { AppModule } from './app.module';
 import { HealthController } from './modules/health/health.controller';
+import { DevTokenProviderService } from './common/auth/dev-token-provider.service';
+import { swaggerOptions } from './swagger';
 import {
   ProblemDetailsFilter,
   resolveRequestId,
@@ -104,17 +106,16 @@ async function bootstrap() {
       bearerFormat: 'JWT',
       description: 'JWT firmado emitido por M1/Keycloak (verificado contra JWKS) o proveedor local en desarrollo.',
     })
-    .addTag('Salud')
+    .addTag('Health')
     .addTag('Eventos')
     .addTag('Notificaciones')
-    .addTag('QR')
-    .addTag('Comprobantes')
-    .addTag('Tickets')
-    .addTag('Simulador de Eventos')
+    .addTag('Documentos y QR')
+    .addTag('Soporte y Tickets')
     .build();
 
   const document = SwaggerModule.createDocument(app, config);
-  SwaggerModule.setup('api/docs', app, document);
+  const devSessions = app.get(DevTokenProviderService, { strict: false }).isEnabled();
+  SwaggerModule.setup('api/docs', app, document, swaggerOptions(apiPrefix, devSessions));
 
   const port = process.env.PORT || 3000;
   await app.listen(port);

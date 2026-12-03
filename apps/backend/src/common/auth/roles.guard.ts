@@ -9,8 +9,6 @@ import { Reflector } from '@nestjs/core';
 import { IS_PUBLIC_KEY, ROLES_KEY } from './auth.decorators';
 import { AppRole, AuthenticatedIdentity } from './auth.types';
 
-const SERVICE_BYPASS_ROLES = new Set(['NOTIFICACIONES-BE']);
-
 /**
  * Guard global de autorización basada en roles (RBAC).
  *
@@ -55,10 +53,6 @@ export class RolesGuard implements CanActivate {
       throw new ForbiddenException(
         'El token JWT no contiene un rol válido para realizar esta operación.',
       );
-    }
-
-    if (userRoles.some((role) => SERVICE_BYPASS_ROLES.has(role))) {
-      return true;
     }
 
     const normalizedRequired = requiredRoles.map((r) => r.toUpperCase());

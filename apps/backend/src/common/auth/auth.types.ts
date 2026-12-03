@@ -5,7 +5,8 @@ export type AppRole = (typeof CONTRACT_ROLES)[number];
 /**
  * Roles de servicio del realm `ds-2026-realm` de la cátedra que corresponden a los módulos
  * que, según el contrato de M8, le avisan o le consultan con el rol SERVICIO:
- * M5 (solicitud-be), M6 (viajes-be), M7 (tarifas-be) y M9 (reservas-be).
+ * M5 (solicitud-be), M6 (viajes-be), M7 (tarifas-be) y M9 (reservas-be), más la cuenta
+ * del propio M8 (notificaciones-be).
  * Otros roles `*-be` (clientes, conductores, ubicación) NO se elevan a SERVICIO.
  */
 export const DEFAULT_SERVICE_ROLE_ALIASES = [
@@ -13,6 +14,7 @@ export const DEFAULT_SERVICE_ROLE_ALIASES = [
   'VIAJES-BE',
   'TARIFAS-BE',
   'RESERVAS-BE',
+  'NOTIFICACIONES-BE',
 ];
 
 export interface AuthenticatedIdentity {

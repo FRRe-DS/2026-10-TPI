@@ -11,29 +11,30 @@ import { createIntegrationApp, IntegrationApp } from './support/integration-app'
  */
 describe('Tickets de soporte — API + Prisma + PostgreSQL temporal (CRUD sobre endpoints existentes)', () => {
   let ctx: IntegrationApp;
-  let operatorJwt: string;
+  let operadorJwt: string;
+  let clienteJwt: string;
 
-  const authed = () => {
-    const agent = ctx.http();
-    return {
-      get: (url: string) => agent.get(url).set('Authorization', operatorJwt),
-      post: (url: string) => agent.post(url).set('Authorization', operatorJwt),
-      patch: (url: string) => agent.patch(url).set('Authorization', operatorJwt),
-    };
-  };
-
-  const TICKETS = '/api/v1/support/tickets';
-  const validTicket = (referenceId = 'trip-it-ticket') => ({
-    referenceId,
-    referenceType: 'TRIP',
-    subject: 'Tarifa debitada incorrecta',
-    description: 'Se cobró un recargo que no figuraba en la cotización del viaje.',
-    createdBy: 'usr-it-001',
+  const TICKETS = '/api/v1/tickets';
+  const CLIENTE = 'usr-it-001';
+  const ticketNuevo = (id = 'trip-it-ticket') => ({
+    referencia: { tipo: 'VIAJE', id },
+    titulo: 'Tarifa debitada incorrecta',
+    descripcion: 'Se cobró un recargo que no figuraba en la cotización del viaje.',
   });
+
+  const crear = (body: object = ticketNuevo(), jwt = clienteJwt) =>
+    ctx.http().post(TICKETS).set('Authorization', jwt).send(body);
+  const leer = (path = '', jwt = operadorJwt) =>
+    ctx.http().get(`${TICKETS}${path}`).set('Authorization', jwt);
+  const cambiar = (ticketId: string, body: object) =>
+    ctx.http().patch(`${TICKETS}/${ticketId}`).set('Authorization', operadorJwt).send(body);
+  const estadoEnBase = async (id: string) =>
+    (await ctx.prisma.supportTicket.findUniqueOrThrow({ where: { id } })).status;
 
   beforeAll(async () => {
     ctx = await createIntegrationApp();
-    operatorJwt = ctx.issueBearerToken({ sub: 'operador-it-1', role: 'OPERADOR' });
+    operadorJwt = ctx.issueBearerToken({ sub: 'operador-it-1', role: 'OPERADOR' });
+    clienteJwt = ctx.issueBearerToken({ sub: CLIENTE, role: 'CLIENTE' });
   }, 120_000);
 
   beforeEach(async () => {
@@ -44,98 +45,98 @@ describe('Tickets de soporte — API + Prisma + PostgreSQL temporal (CRUD sobre 
     await ctx?.close();
   });
 
-  it('CREATE: crea un ticket (201) en estado OPEN y lo persiste en PostgreSQL', async () => {
-    const res = await authed().post(TICKETS).send(validTicket()).expect(201);
+  it('CREATE: crea un ticket (201) ABIERTO a nombre del usuario del token y lo persiste', async () => {
+    // El usuario sale del token: un usuarioId ajeno en el cuerpo no cambia el dueño.
+    const res = await crear({ ...ticketNuevo(), usuarioId: 'otro-usuario' }).expect(201);
 
     expect(res.body).toMatchObject({
-      id: expect.any(String),
-      ticketNumber: expect.stringMatching(/^TCK-2026-[0-9A-F]{6}$/),
-      referenceId: 'trip-it-ticket',
-      referenceType: 'TRIP',
-      status: 'OPEN',
-      createdBy: 'usr-it-001',
+      ticketId: expect.any(String),
+      codigoTicket: expect.stringMatching(/^TCK-2026-[0-9A-F]{6}$/),
+      referencia: { tipo: 'VIAJE', id: 'trip-it-ticket' },
+      estado: 'ABIERTO',
+      usuarioId: CLIENTE,
     });
 
-    const row = await ctx.prisma.supportTicket.findUniqueOrThrow({ where: { id: res.body.id } });
-    expect(row.ticketNumber).toBe(res.body.ticketNumber);
+    const row = await ctx.prisma.supportTicket.findUniqueOrThrow({ where: { id: res.body.ticketId } });
+    expect(row.ticketNumber).toBe(res.body.codigoTicket);
     expect(row.status).toBe('OPEN');
+    expect(row.createdBy).toBe(CLIENTE);
   });
 
   it('CREATE: rechaza con 400 un ticket inválido y no persiste nada', async () => {
-    await authed()
-      .post(TICKETS)
-      .send({ ...validTicket(), subject: 'x', description: 'corta', referenceType: 'INVALIDO' })
-      .expect(400);
+    await crear({ ...ticketNuevo(), titulo: '' }).expect(400);
 
     expect(await ctx.prisma.supportTicket.count()).toBe(0);
   });
 
-  it('READ: obtiene por UUID y por ticketNumber, lista con filtros y responde 404 si no existe', async () => {
-    const a = await authed().post(TICKETS).send(validTicket('trip-it-A')).expect(201);
-    await authed().post(TICKETS).send(validTicket('trip-it-B')).expect(201);
+  it('READ: obtiene por UUID y por código, lista con filtros y responde 404 si no existe', async () => {
+    const a = await crear(ticketNuevo('trip-it-A')).expect(201);
+    await crear(ticketNuevo('trip-it-B')).expect(201);
 
-    const byId = await authed().get(`${TICKETS}/${a.body.id}`).expect(200);
-    expect(byId.body.ticketNumber).toBe(a.body.ticketNumber);
+    const byId = await leer(`/${a.body.ticketId}`).expect(200);
+    expect(byId.body.codigoTicket).toBe(a.body.codigoTicket);
 
-    const byNumber = await authed().get(`${TICKETS}/${a.body.ticketNumber}`).expect(200);
-    expect(byNumber.body.id).toBe(a.body.id);
+    const byNumber = await leer(`/${a.body.codigoTicket}`).expect(200);
+    expect(byNumber.body.ticketId).toBe(a.body.ticketId);
 
-    const all = await authed().get(TICKETS).expect(200);
-    expect(all.body).toHaveLength(2);
+    const all = await leer().expect(200);
+    expect(all.body.totalElementos).toBe(2);
 
-    const filtered = await authed().get(`${TICKETS}?referenceId=trip-it-A`).expect(200);
-    expect(filtered.body).toHaveLength(1);
-    expect(filtered.body[0].id).toBe(a.body.id);
+    const filtered = await leer('?referenciaId=trip-it-A').expect(200);
+    expect(filtered.body.items).toHaveLength(1);
+    expect(filtered.body.items[0].ticketId).toBe(a.body.ticketId);
 
-    await authed().get(`${TICKETS}/00000000-0000-0000-0000-000000000000`).expect(404);
+    await leer('/00000000-0000-0000-0000-000000000000').expect(404);
   });
 
-  it('UPDATE: recorre OPEN → IN_PROGRESS → RESOLVED → CLOSED y persiste cada estado', async () => {
-    const created = await authed().post(TICKETS).send(validTicket()).expect(201);
-    const url = `${TICKETS}/${created.body.id}/status`;
+  it('PERMISOS: un conductor no ve los tickets de otro usuario, ni en la lista ni por id', async () => {
+    const conductorJwt = ctx.issueBearerToken({ sub: 'conductor-it-1', role: 'CONDUCTOR' });
+    const ajeno = await crear().expect(201);
 
-    await authed().patch(url).send({ status: 'IN_PROGRESS' }).expect(200);
-    expect((await ctx.prisma.supportTicket.findUniqueOrThrow({ where: { id: created.body.id } })).status).toBe(
-      'IN_PROGRESS',
-    );
+    const lista = await leer('', conductorJwt).expect(200);
+    expect(lista.body.totalElementos).toBe(0);
+    // Filtrar por el dueño tampoco los muestra.
+    const filtrada = await leer(`?usuarioId=${CLIENTE}`, conductorJwt).expect(200);
+    expect(filtrada.body.totalElementos).toBe(0);
 
-    await authed()
-      .patch(url)
-      .send({ status: 'RESOLVED', resolutionNote: 'Reintegro emitido.' })
-      .expect(200);
-    const resolved = await ctx.prisma.supportTicket.findUniqueOrThrow({ where: { id: created.body.id } });
+    await leer(`/${ajeno.body.ticketId}`, conductorJwt).expect(403);
+    await leer(`/${ajeno.body.ticketId}/historial`, conductorJwt).expect(403);
+    // La ruta vieja, que no verificaba el dueño, ya no existe.
+    await ctx.http().get('/api/v1/support/tickets').set('Authorization', conductorJwt).expect(404);
+  });
+
+  it('UPDATE: recorre ABIERTO → EN_REVISION → RESUELTO → CERRADO y persiste cada estado', async () => {
+    const { ticketId } = (await crear().expect(201)).body;
+
+    await cambiar(ticketId, { estado: 'EN_REVISION' }).expect(200);
+    expect(await estadoEnBase(ticketId)).toBe('IN_PROGRESS');
+
+    await cambiar(ticketId, { estado: 'RESUELTO', resolucion: 'Reintegro emitido.' }).expect(200);
+    const resolved = await ctx.prisma.supportTicket.findUniqueOrThrow({ where: { id: ticketId } });
     expect(resolved.status).toBe('RESOLVED');
     expect(resolved.resolutionNote).toBe('Reintegro emitido.');
 
-    await authed().patch(url).send({ status: 'CLOSED' }).expect(200);
-    expect((await ctx.prisma.supportTicket.findUniqueOrThrow({ where: { id: created.body.id } })).status).toBe(
-      'CLOSED',
-    );
+    await cambiar(ticketId, { estado: 'CERRADO' }).expect(200);
+    expect(await estadoEnBase(ticketId)).toBe('CLOSED');
   });
 
-  it('UPDATE: rechaza con 400 una transición inválida y un ticket CLOSED; 404 si no existe', async () => {
-    const created = await authed().post(TICKETS).send(validTicket()).expect(201);
-    const url = `${TICKETS}/${created.body.id}/status`;
+  it('UPDATE: 409 en una transición inválida o un ticket CERRADO, 422 sin resolución y 404 si no existe', async () => {
+    const { ticketId } = (await crear().expect(201)).body;
 
-    // OPEN → RESOLVED no está permitido (debe pasar por IN_PROGRESS).
-    await authed().patch(url).send({ status: 'RESOLVED' }).expect(400);
-    expect((await ctx.prisma.supportTicket.findUniqueOrThrow({ where: { id: created.body.id } })).status).toBe(
-      'OPEN',
-    );
+    // ABIERTO → RESUELTO no está permitido (debe pasar por EN_REVISION).
+    await cambiar(ticketId, { estado: 'RESUELTO', resolucion: 'Listo.' }).expect(409);
+    expect(await estadoEnBase(ticketId)).toBe('OPEN');
 
-    await authed().patch(url).send({ status: 'IN_PROGRESS' }).expect(200);
-    await authed().patch(url).send({ status: 'RESOLVED' }).expect(200);
-    await authed().patch(url).send({ status: 'CLOSED' }).expect(200);
-    await authed().patch(url).send({ status: 'OPEN' }).expect(400); // CLOSED es final
+    await cambiar(ticketId, { estado: 'EN_REVISION' }).expect(200);
+    await cambiar(ticketId, { estado: 'RESUELTO' }).expect(422);
+    await cambiar(ticketId, { estado: 'RESUELTO', resolucion: 'Listo.' }).expect(200);
+    await cambiar(ticketId, { estado: 'CERRADO' }).expect(200);
+    await cambiar(ticketId, { estado: 'ABIERTO' }).expect(409); // CERRADO es final
 
-    await authed()
-      .patch(`${TICKETS}/00000000-0000-0000-0000-000000000000/status`)
-      .send({ status: 'IN_PROGRESS' })
-      .expect(404);
+    await cambiar('00000000-0000-0000-0000-000000000000', { estado: 'EN_REVISION' }).expect(404);
   });
 
   it('CANÓNICO (/api/v1/tickets): crea, resuelve, reabre (RESUELTO -> EN_REVISION) y persiste historial paginado en PostgreSQL', async () => {
-    const clienteJwt = ctx.issueBearerToken({ sub: 'usr-canon-1', role: 'CLIENTE' });
     const operadorJwt = ctx.issueBearerToken({ sub: 'operador-canon-1', role: 'OPERADOR' });
 
     const created = await ctx

@@ -31,12 +31,6 @@ import { QrReplacedException } from '../../domain/exceptions/qr-replaced.excepti
 import { ContactDirectoryService } from '../../../notifications/application/contact-directory.service';
 import { TripParticipantsService } from '../../../notifications/application/trip-participants.service';
 import {
-  GenerateQrDto,
-  VerifyQrDto,
-  ResendReceiptDto,
-  ResendReceiptResponseDto,
-  RegisterReceiptDto,
-  ReceiptResponseDto,
   GenerarQrViajeDto,
   ValidarQrUnificadoDto,
   RegistrarComprobanteUnificadoDto,
@@ -101,149 +95,6 @@ export class DocumentsController {
     }
   }
 
-  // ─── QR (Rutas Originales G10) ─────────────────────────────────────────────
-  // Rutas internas del panel de operadores, fuera del contrato. No admiten CLIENTE: no
-  // verifican que el recurso sea del usuario. Un CLIENTE usa las rutas del contrato
-  // (POST /viajes/{viajeId}/qr, GET /comprobantes/{id}/pdf, POST /comprobantes/{id}/reenvios),
-  // que sí lo verifican.
-
-  @Post('documents/qr/generate')
-  @Roles('SERVICIO', 'OPERADOR')
-  @ApiOperation({ summary: 'Generar código QR temporal de un solo uso para inicio de viaje (RF-8.3)' })
-  @ApiResponse({ status: 201, description: 'QR generado exitosamente con DataURL y token' })
-  @ApiResponse({ status: 400, description: 'Datos de entrada inválidos' })
-  async generateQr(@Body() dto: GenerateQrDto) {
-    return this.documentsService.generateQr(dto);
-  }
-
-  @Post('documents/qr/verify')
-  @Roles('SERVICIO', 'OPERADOR')
-  @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Validar y consumir el código QR (RF-8.3 / RF-6.4)' })
-  @ApiResponse({ status: 200, description: 'Código QR verificado y consumido exitosamente' })
-  @ApiResponse({ status: 400, description: 'El código QR no corresponde al viaje especificado' })
-  @ApiResponse({ status: 404, description: 'Código QR no encontrado o inválido' })
-  @ApiResponse({ status: 409, description: 'Código QR reemplazado por uno más reciente para el mismo viaje' })
-  @ApiResponse({ status: 410, description: 'Código QR ya utilizado o expirado (TTL agotado)' })
-  async verifyQr(@Body() dto: VerifyQrDto) {
-    try {
-      return await this.documentsService.verifyQr(dto);
-    } catch (error) {
-      if (error instanceof QrReplacedException) {
-        throw new ConflictException({
-          type: error.type,
-          title: error.title,
-          detail: error.message,
-        });
-      }
-      throw error;
-    }
-  }
-
-  // ─── Comprobantes (Rutas Originales G10) ────────────────────────────────────
-
-  /**
-   * RF-8.4: Registrar comprobante tras viaje finalizado.
-   * Persiste los datos del comprobante. Es idempotente: si el tripId ya tiene
-   * un comprobante registrado, devuelve el existente sin crear duplicados.
-   */
-  @Post('documents/receipts')
-  @Roles('SERVICIO', 'OPERADOR')
-  @HttpCode(HttpStatus.CREATED)
-  @ApiOperation({
-    summary: 'Registrar comprobante de viaje (RF-8.4)',
-    description:
-      'Persiste los metadatos del comprobante en base de datos. ' +
-      'Idempotente: si ya existe un comprobante para el tripId devuelve el existente. ' +
-      'El PDF se genera en el momento de la descarga (GET), no aquí.',
-  })
-  @ApiResponse({
-    status: 201,
-    description: 'Comprobante registrado o ya existente devuelto',
-    type: ReceiptResponseDto,
-  })
-  @ApiResponse({ status: 400, description: 'Datos de entrada inválidos' })
-  async registerReceipt(@Body() dto: RegisterReceiptDto): Promise<ReceiptResponseDto> {
-    const record = await this.registerReceiptUseCase.execute({
-      tripId: dto.tripId,
-      passengerId: dto.passengerId,
-      passengerEmail: dto.passengerEmail,
-      amount: dto.amount,
-      currency: dto.currency ?? 'ARS',
-      driverName: dto.driverName,
-    });
-
-    return {
-      id: record.id,
-      receiptCode: record.receiptCode,
-      tripId: record.tripId,
-      passengerId: record.passengerId,
-      passengerEmail: record.passengerEmail,
-      amount: record.amount,
-      currency: record.currency,
-      driverName: record.driverName,
-      issuedAt: record.issuedAt.toISOString(),
-    };
-  }
-
-  /**
-   * RF-8.4: Descargar el PDF del comprobante existente.
-   * NO crea registros. Regenera el PDF on-demand con los datos guardados,
-   * preservando la fecha de emisión original.
-   * Devuelve 404 si no existe comprobante para ese tripId o comprobanteId.
-   */
-  @Get('documents/receipts/:tripId/download')
-  @Roles('OPERADOR', 'SERVICIO')
-  @ApiOperation({
-    summary: 'Descargar comprobante de viaje en PDF (RF-8.4)',
-    description:
-      'Busca el comprobante guardado para el tripId o comprobanteId, regenera el PDF con los ' +
-      'datos originales (fecha de emisión incluida) y lo sirve como descarga. ' +
-      'No crea ni modifica registros.',
-  })
-  @ApiParam({ name: 'tripId', description: 'ID del viaje o comprobanteId', example: 'trip-abc-123' })
-  @ApiResponse({ status: 200, description: 'PDF generado y servido como attachment' })
-  @ApiResponse({ status: 404, description: 'No existe comprobante registrado para este viaje' })
-  async downloadPdf(
-    @Param('tripId') tripId: string,
-    @Res() res: Response,
-  ) {
-    const found = await this.resolveReceipt(tripId);
-
-    if (!found) {
-      throw new NotFoundException(
-        `No existe comprobante registrado para el viaje "${tripId}". ` +
-        `Primero registralo vía POST /documents/receipts.`,
-      );
-    }
-
-    return this.streamReceiptPdf(found, res);
-  }
-
-  // ─── Reenvío (RF-8.5 - Ruta Original G10) ──────────────────────────────────
-
-  @Post('documents/receipts/resend')
-  @Roles('OPERADOR')
-  @HttpCode(HttpStatus.OK)
-  @ApiOperation({
-    summary: 'Reenviar comprobante de viaje por email con PDF adjunto (RF-8.5)',
-    description:
-      'Busca el comprobante registrado para el tripId, regenera el PDF con los ' +
-      'datos y fecha originales, y lo envía como archivo adjunto al correo indicado. ' +
-      'Devuelve 404 si el comprobante no existe y 502 si falla el envío de correo.',
-  })
-  @ApiResponse({
-    status: 200,
-    description: 'Comprobante reenviado con éxito',
-    type: ResendReceiptResponseDto,
-  })
-  @ApiResponse({ status: 400, description: 'Datos de entrada inválidos' })
-  @ApiResponse({ status: 404, description: 'Comprobante no encontrado para el tripId indicado' })
-  @ApiResponse({ status: 502, description: 'Error al enviar el correo electrónico (falla SMTP)' })
-  async resendReceipt(@Body() dto: ResendReceiptDto): Promise<ResendReceiptResponseDto> {
-    return this.documentsService.resendReceipt(dto);
-  }
-
   // ─── Rutas Canónicas del Contrato Coordinado Definitivo (G10 + G7) ──────────
 
   @Post('viajes/:viajeId/qr')
@@ -255,9 +106,9 @@ export class DocumentsController {
     description:
       'Genera un nuevo código QR vigente para el viaje. Si existía un QR previo no consumido, pasa a estado REEMPLAZADO.',
   })
-  @ApiParam({ name: 'viajeId', description: 'Identificador del viaje' })
+  @ApiParam({ name: 'viajeId', description: 'Identificador del viaje', example: 'viaje-qr-1' })
   @ApiHeader({
-    name: 'Idempotency-Key',
+    name: 'idempotency-key',
     required: false,
     description: 'Clave de idempotencia (1-255 caracteres)',
   })
@@ -337,7 +188,7 @@ export class DocumentsController {
     summary: 'Validar y consumir un QR (RF-8.3 / RF-6.4 - Contrato Coordinado)',
   })
   @ApiHeader({
-    name: 'Idempotency-Key',
+    name: 'idempotency-key',
     required: true,
     description: 'Clave de idempotencia obligatoria (1-255 caracteres; admite la clave determinista de 72 de M6)',
   })
@@ -446,6 +297,7 @@ export class DocumentsController {
   @ApiQuery({ name: 'clienteId', required: false })
   @ApiQuery({ name: 'page', required: false })
   @ApiQuery({ name: 'size', required: false })
+  @ApiResponse({ status: 200, description: 'Página de comprobantes' })
   async listarComprobantes(
     @Query('viajeId') viajeId?: string,
     @Query('pagoId') pagoId?: string,
@@ -482,13 +334,15 @@ export class DocumentsController {
     };
   }
 
+  // Fuera del contrato: carga manual desde el panel. Los módulos informan el pago por POST /eventos.
   @Post('comprobantes')
-  @Roles('SERVICIO', 'OPERADOR')
+  @Roles('OPERADOR')
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({
     summary: 'Registrar metadatos de comprobante síncronamente (RF-8.4)',
   })
   @ApiResponse({ status: 201, description: 'Comprobante registrado o existente devuelto' })
+  @ApiResponse({ status: 409, description: 'El viaje ya tiene un comprobante con otros datos' })
   async registrarComprobanteUnificado(@Body() dto: RegistrarComprobanteUnificadoDto) {
     const tripId = (dto.viajeId ?? dto.tripId)?.trim();
     const passengerId = (dto.clienteId ?? dto.passengerId)?.trim();

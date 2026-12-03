@@ -62,30 +62,31 @@ demostrarse**.
 
 | Caso | Qué verifica |
 | --- | --- |
-| Registro | `POST /api/v1/documents/receipts` → 201; la fila existe en la BD con importe, metadatos y `createdAt = issuedAt`. |
-| Repetición | Mismo `tripId` dos veces → mismo `id`, `receiptCode`, `issuedAt`; 1 sola fila. |
+| Registro | `POST /api/v1/comprobantes` → 201; la fila existe en la BD con importe, metadatos y `createdAt = issuedAt`. |
+| Repetición | Mismo `tripId` dos veces → mismo `comprobanteId`, `codigoComprobante`, `emitidoEn`; 1 sola fila. |
 | Simultaneidad | 8 `POST` en paralelo del mismo `tripId` → un único `id`/`receiptCode`; 1 sola fila. |
 | Viajes distintos | Comprobantes distintos y `receiptCode` único. |
 | Validación | Cuerpo inválido → 400 y nada persistido. |
-| Descarga | `GET .../:tripId/download` → 200, `application/pdf`, nombre `comprobante-<receiptCode>.pdf`, bytes que empiezan con `%PDF-`; no crea filas y conserva la fecha original. |
+| Descarga | `GET /comprobantes/{id}/pdf` → 200, `application/pdf`, nombre `comprobante-<receiptCode>.pdf`, bytes que empiezan con `%PDF-`; no crea filas y conserva la fecha original. |
 | Inexistente | `GET` de `tripId` no registrado → 404 y nada persistido. |
 
 ### Tickets de soporte (RF-8.7) — `support-tickets.integration.spec.ts` (CRUD)
 
 Para la consigna de "CRUD completo" se revisaron los flujos existentes: **los tickets de soporte
-exponen Create, Read y Update** (`POST /support/tickets`, `GET /support/tickets`,
-`GET /support/tickets/:id`, `PATCH /support/tickets/:id/status`).
+exponen Create, Read y Update** (`POST /tickets`, `GET /tickets`,
+`GET /tickets/{ticketId}`, `PATCH /tickets/{ticketId}`).
 **No existe `DELETE` en producción y no se agregó solo para la demo.** El "Delete" de la
 consigna se cubre únicamente como **limpieza de datos entre pruebas** (`TRUNCATE` protegido), no como
 endpoint. Si la cátedra exigiera `DELETE` por API, debe decidirse como tarea aparte del equipo.
 
 | Caso | Qué verifica |
 | --- | --- |
-| Create | 201, estado `OPEN`, `ticketNumber` con formato `TCK-2026-XXXXXX`, fila persistida. |
+| Create | 201, estado `ABIERTO`, `codigoTicket` con formato `TCK-2026-XXXXXX`, a nombre del usuario del token; fila persistida. |
 | Create inválido | 400 y nada persistido. |
-| Read | Por UUID y por `ticketNumber`, listado, filtro `referenceId`, 404 inexistente. |
-| Update | `OPEN → IN_PROGRESS → RESOLVED → CLOSED` con persistencia de cada estado y `resolutionNote`. |
-| Update inválido | Transición no permitida y ticket `CLOSED` → 400; ticket inexistente → 404. |
+| Read | Por UUID y por `codigoTicket`, listado, filtro `referenciaId`, 404 inexistente. |
+| Permisos | Un conductor no ve los tickets de otro usuario, ni en la lista ni por id (403). |
+| Update | `ABIERTO → EN_REVISION → RESUELTO → CERRADO` con persistencia de cada estado y de la resolución. |
+| Update inválido | Transición no permitida y ticket `CERRADO` → 409; `RESUELTO` sin resolución → 422; ticket inexistente → 404. |
 
 ## 3. Seguridad: la suite solo opera sobre la base temporal
 

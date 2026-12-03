@@ -22,14 +22,13 @@ describe('Comprobantes PDF — API + Prisma + PostgreSQL temporal', () => {
     };
   };
 
-  const RECEIPTS = '/api/v1/documents/receipts';
-  const validBody = (tripId: string) => ({
-    tripId,
-    passengerId: 'usr-it-001',
-    passengerEmail: 'pasajero.it@ejemplo.com',
-    amount: 3500.5,
-    currency: 'ARS',
-    driverName: 'Conductor de Integración',
+  const RECEIPTS = '/api/v1/comprobantes';
+  const validBody = (viajeId: string) => ({
+    viajeId,
+    clienteId: 'usr-it-001',
+    clienteEmail: 'pasajero.it@ejemplo.com',
+    importe: { monto: 3500.5, moneda: 'ARS' },
+    conductorNombre: 'Conductor de Integración',
   });
 
   beforeAll(async () => {
@@ -50,24 +49,23 @@ describe('Comprobantes PDF — API + Prisma + PostgreSQL temporal', () => {
   it('registra un comprobante: responde 201 y lo persiste realmente en PostgreSQL', async () => {
     const res = await authed().post(RECEIPTS).send(validBody('trip-it-register')).expect(201);
 
-    expect(res.body).toEqual({
-      id: expect.any(String),
-      receiptCode: expect.stringMatching(/^REC-\d{4}-[0-9A-Z]{7}$/),
-      tripId: 'trip-it-register',
-      passengerId: 'usr-it-001',
-      passengerEmail: 'pasajero.it@ejemplo.com',
-      amount: 3500.5,
-      currency: 'ARS',
-      driverName: 'Conductor de Integración',
-      issuedAt: expect.any(String),
+    expect(res.body).toMatchObject({
+      comprobanteId: expect.any(String),
+      codigoComprobante: expect.stringMatching(/^REC-\d{4}-[0-9A-Z]{7}$/),
+      viajeId: 'trip-it-register',
+      clienteId: 'usr-it-001',
+      clienteEmail: 'pasajero.it@ejemplo.com',
+      importe: { monto: 3500.5, moneda: 'ARS' },
+      conductorNombre: 'Conductor de Integración',
+      emitidoEn: expect.any(String),
     });
 
     const rows = await ctx.prisma.documentReceipt.findMany({ where: { tripId: 'trip-it-register' } });
     expect(rows).toHaveLength(1);
-    expect(rows[0].id).toBe(res.body.id);
-    expect(rows[0].receiptCode).toBe(res.body.receiptCode);
+    expect(rows[0].id).toBe(res.body.comprobanteId);
+    expect(rows[0].receiptCode).toBe(res.body.codigoComprobante);
     expect(Number(rows[0].amount)).toBe(3500.5);
-    expect(rows[0].createdAt.toISOString()).toBe(res.body.issuedAt);
+    expect(rows[0].createdAt.toISOString()).toBe(res.body.emitidoEn);
     expect(rows[0].metadata).toMatchObject({
       passengerEmail: 'pasajero.it@ejemplo.com',
       driverName: 'Conductor de Integración',
@@ -78,9 +76,9 @@ describe('Comprobantes PDF — API + Prisma + PostgreSQL temporal', () => {
     const first = await authed().post(RECEIPTS).send(validBody('trip-it-repeat')).expect(201);
     const second = await authed().post(RECEIPTS).send(validBody('trip-it-repeat')).expect(201);
 
-    expect(second.body.id).toBe(first.body.id);
-    expect(second.body.receiptCode).toBe(first.body.receiptCode);
-    expect(second.body.issuedAt).toBe(first.body.issuedAt);
+    expect(second.body.comprobanteId).toBe(first.body.comprobanteId);
+    expect(second.body.codigoComprobante).toBe(first.body.codigoComprobante);
+    expect(second.body.emitidoEn).toBe(first.body.emitidoEn);
     expect(await ctx.prisma.documentReceipt.count({ where: { tripId: 'trip-it-repeat' } })).toBe(1);
   });
 
@@ -94,8 +92,8 @@ describe('Comprobantes PDF — API + Prisma + PostgreSQL temporal', () => {
     for (const res of responses) {
       expect(res.status).toBe(201);
     }
-    const ids = new Set(responses.map((res) => res.body.id));
-    const codes = new Set(responses.map((res) => res.body.receiptCode));
+    const ids = new Set(responses.map((res) => res.body.comprobanteId));
+    const codes = new Set(responses.map((res) => res.body.codigoComprobante));
     expect(ids.size).toBe(1);
     expect(codes.size).toBe(1);
     expect(await ctx.prisma.documentReceipt.count({ where: { tripId: 'trip-it-concurrent' } })).toBe(1);
@@ -105,15 +103,15 @@ describe('Comprobantes PDF — API + Prisma + PostgreSQL temporal', () => {
     const a = await authed().post(RECEIPTS).send(validBody('trip-it-A')).expect(201);
     const b = await authed().post(RECEIPTS).send(validBody('trip-it-B')).expect(201);
 
-    expect(a.body.id).not.toBe(b.body.id);
-    expect(a.body.receiptCode).not.toBe(b.body.receiptCode);
+    expect(a.body.comprobanteId).not.toBe(b.body.comprobanteId);
+    expect(a.body.codigoComprobante).not.toBe(b.body.codigoComprobante);
     expect(await ctx.prisma.documentReceipt.count()).toBe(2);
   });
 
   it('rechaza con 400 un cuerpo inválido y no persiste nada', async () => {
     await authed()
       .post(RECEIPTS)
-      .send({ ...validBody('trip-it-invalid'), amount: -10, passengerEmail: 'no-es-un-email' })
+      .send({ ...validBody('trip-it-invalid'), importe: { monto: -10, moneda: 'ARS' }, clienteEmail: 'no-es-un-email' })
       .expect(400);
 
     expect(await ctx.prisma.documentReceipt.count()).toBe(0);
@@ -121,17 +119,17 @@ describe('Comprobantes PDF — API + Prisma + PostgreSQL temporal', () => {
 
   it('descarga el PDF de un comprobante existente sin crear ni modificar registros', async () => {
     const created = await authed().post(RECEIPTS).send(validBody('trip-it-download')).expect(201);
-    const before = await ctx.prisma.documentReceipt.findUniqueOrThrow({ where: { id: created.body.id } });
+    const before = await ctx.prisma.documentReceipt.findUniqueOrThrow({ where: { id: created.body.comprobanteId } });
 
     const res = await authed()
-      .get(`${RECEIPTS}/trip-it-download/download`)
+      .get(`${RECEIPTS}/trip-it-download/pdf`)
       .buffer(true)
       .parse(binaryParser)
       .expect(200);
 
     expect(res.headers['content-type']).toContain('application/pdf');
     expect(res.headers['content-disposition']).toContain(
-      `comprobante-${created.body.receiptCode}.pdf`,
+      `comprobante-${created.body.codigoComprobante}.pdf`,
     );
     const pdf = res.body as Buffer;
     expect(pdf.subarray(0, 5).toString('latin1')).toBe('%PDF-');
@@ -139,13 +137,13 @@ describe('Comprobantes PDF — API + Prisma + PostgreSQL temporal', () => {
 
     // El GET no crea registros y conserva la fecha de emisión original.
     expect(await ctx.prisma.documentReceipt.count()).toBe(1);
-    const after = await ctx.prisma.documentReceipt.findUniqueOrThrow({ where: { id: created.body.id } });
+    const after = await ctx.prisma.documentReceipt.findUniqueOrThrow({ where: { id: created.body.comprobanteId } });
     expect(after.createdAt.toISOString()).toBe(before.createdAt.toISOString());
     expect(after.receiptCode).toBe(before.receiptCode);
   });
 
   it('responde 404 al descargar un tripId inexistente y no crea registros', async () => {
-    const res = await authed().get(`${RECEIPTS}/trip-it-inexistente/download`).expect(404);
+    const res = await authed().get(`${RECEIPTS}/trip-it-inexistente/pdf`).expect(404);
 
     expect(res.body.message).toContain('trip-it-inexistente');
     expect(await ctx.prisma.documentReceipt.count()).toBe(0);

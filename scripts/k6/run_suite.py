@@ -81,15 +81,9 @@ def decode_jwt_sub(token):
         return "k6-client"
 
 
-def fetch_token(token_url=None, client_id=None, client_secret=None):
+def request_token(form, token_url=None):
     url = (token_url or os.environ.get("KEYCLOAK_TOKEN_URL") or DEFAULT_TOKEN_URL).strip()
-    cid = (client_id or os.environ.get("KEYCLOAK_CLIENT_ID") or DEFAULT_CLIENT_ID).strip()
-    secret = (client_secret or os.environ.get("KEYCLOAK_CLIENT_SECRET") or DEFAULT_CLIENT_SECRET).strip()
-    body = urllib.parse.urlencode({
-        "grant_type": "client_credentials",
-        "client_id": cid,
-        "client_secret": secret,
-    }).encode("utf-8")
+    body = urllib.parse.urlencode(form).encode("utf-8")
     req = urllib.request.Request(
         url,
         data=body,
@@ -109,8 +103,29 @@ def fetch_token(token_url=None, client_id=None, client_secret=None):
     token = payload.get("access_token") if isinstance(payload, dict) else None
     if not isinstance(token, str) or not token.strip():
         raise RuntimeError("Keycloak response did not contain access_token")
-    token = token.strip()
+    return token.strip()
+
+
+def fetch_token(token_url=None, client_id=None, client_secret=None):
+    cid = (client_id or os.environ.get("KEYCLOAK_CLIENT_ID") or DEFAULT_CLIENT_ID).strip()
+    secret = (client_secret or os.environ.get("KEYCLOAK_CLIENT_SECRET") or DEFAULT_CLIENT_SECRET).strip()
+    token = request_token({
+        "grant_type": "client_credentials",
+        "client_id": cid,
+        "client_secret": secret,
+    }, token_url)
     return token, decode_jwt_sub(token)
+
+
+def fetch_operator_token():
+    """POST /notificaciones solo admite OPERADOR: la cuenta de servicio no alcanza."""
+    username = os.environ.get("KEYCLOAK_OPERATOR_USERNAME") or "operador1"
+    return request_token({
+        "grant_type": "password",
+        "client_id": os.environ.get("KEYCLOAK_OPERATOR_CLIENT_ID") or "m6-desarrollo",
+        "username": username,
+        "password": os.environ.get("KEYCLOAK_OPERATOR_PASSWORD") or f"{username}-contrasena-de-desarrollo",
+    })
 
 
 def parse_percent(raw):
@@ -348,10 +363,11 @@ def compare(level, baseline):
     }
 
 
-def build_k6_env(base_url, token, client_id, durations, vus=None):
+def build_k6_env(base_url, token, operator_token, client_id, durations, vus=None):
     env = {key: os.environ[key] for key in ("PATH",) if key in os.environ}
     env["BASE_URL"] = base_url
     env["ACCESS_TOKEN"] = token
+    env["OPERATOR_TOKEN"] = operator_token
     env["CLIENT_ID"] = client_id
     if vus is not None:
         env["PERF_VUS"] = str(vus)
@@ -362,7 +378,7 @@ def build_k6_env(base_url, token, client_id, durations, vus=None):
 
 def collect_level(scenario_name, vus, base_url, durations):
     token, client_id = fetch_token()
-    env = build_k6_env(base_url, token, client_id, durations, vus=vus)
+    env = build_k6_env(base_url, token, fetch_operator_token(), client_id, durations, vus=vus)
     timeout = sum(durations.values()) + 60
     sampler = DockerStatsSampler()
     started = datetime.now(timezone.utc)
@@ -436,7 +452,7 @@ def print_summary(report):
 def run_smoke(base_url):
     print(f"Smoke against {base_url} (1 VU, 1 iteration)...", flush=True)
     token, client_id = fetch_token()
-    env = build_k6_env(base_url, token, client_id, DURATIONS, vus=None)
+    env = build_k6_env(base_url, token, fetch_operator_token(), client_id, DURATIONS, vus=None)
     code, metrics = run_k6(env, 45)
     if code != 0:
         print("Smoke failed. Check running M8 containers, Keycloak, and k6.", file=sys.stderr)

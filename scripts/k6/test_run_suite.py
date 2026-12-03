@@ -139,6 +139,7 @@ class RunSuiteTests(unittest.TestCase):
             contextlib.redirect_stderr(stderr),
             patch.object(run_suite, "datetime") as clock,
             patch.object(run_suite, "fetch_token", side_effect=fake_fetch_token),
+            patch.object(run_suite, "fetch_operator_token", return_value="operator-token"),
             patch.object(run_suite, "DockerStatsSampler", return_value=FakeSampler()),
             patch.object(run_suite.subprocess, "run", side_effect=fake_subprocess_run),
         ):
@@ -167,6 +168,7 @@ class RunSuiteTests(unittest.TestCase):
             tempfile.TemporaryDirectory() as directory,
             contextlib.chdir(directory),
             patch.object(run_suite, "fetch_token", return_value=(make_jwt(), "sub-smoke")),
+            patch.object(run_suite, "fetch_operator_token", return_value="operator-token"),
             patch.object(run_suite, "run_k6", return_value=(0, base_metrics())) as k6_mock,
             contextlib.redirect_stdout(stdout),
             contextlib.redirect_stderr(stderr),

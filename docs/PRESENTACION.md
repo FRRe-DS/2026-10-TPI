@@ -133,21 +133,22 @@ infraestructura → integración**. Las rutas son relativas a `apps/backend/src/
 
 ### Quién presenta qué
 
-Asignación según las células de [`ROLES.md`](../ROLES.md). Cada uno explica su funcionalidad
-con la fila del mapa de arriba y conduce el paso del guion indicado. Completar la columna
-*Nombre*.
+Por células, según [`ROLES.md`](../ROLES.md): 4 células de 2 integrantes (A y B, lo acuerdan
+entre ellos) y el Tech Lead. Cada uno explica su funcionalidad con la fila del mapa de arriba y
+conduce el paso del guion indicado. Qué leer, en qué orden y qué preguntas esperar está en
+[`DISTRIBUCION-ESTUDIO.md`](DISTRIBUCION-ESTUDIO.md).
 
-| Integrante | Nombre | Funcionalidad | RF | Paso del guion |
+| Célula | Integrante | Funcionalidad | RF / RNF | Paso del guion |
 |---|---|---|---|---|
-| Célula 1 — Dev 1 | | Eventos de M6 por RabbitMQ (colas, reintentos, DLX) y seguimiento/reintentos de avisos | 8.1, 8.6, 8.8 | 3 (asincronismo) y 6 |
-| Célula 1 — Dev 2 | | Eventos REST de otros módulos (`POST /eventos`) y agenda de contactos | 8.1, 8.2 | 4 y 6 (agenda) |
-| Célula 2 — Dev 3 | | QR de un solo uso (generación, consumo atómico, viaje ajeno) | 8.3 | 3 (QR) |
-| Célula 2 — Dev 4 | | Comprobante PDF y reenvío | 8.4, 8.5 | 5 |
-| Célula 3 — Dev 5 | | Tickets: API, modelo y persistencia (`SupportTicket`, `TicketMessage`) | 8.7 | 7 |
-| Célula 3 — Dev 6 | | Tickets: máquina de estados, regla del 422 e idempotencia | 8.7 | 7 |
-| Célula 4 — Dev 7 | | Panel: tickets y notificaciones | RNF-15 | 4 y 7 (en el panel) |
-| Célula 4 — Dev 8 | | Panel: QR, comprobantes y simulador de eventos | RNF-15 | 5 (en el panel) |
-| Tech Lead — Heber | Heber | Arquitectura, seguridad (Keycloak/JWT), Docker, CI e integración con M6 | RNF-12, RNF-04 | 1, 2 y 3 |
+| 1. Notificaciones | A | Eventos de M6 por RabbitMQ (colas, reintentos, DLX, idempotencia); seguimiento y reintento manual | 8.1, 8.6, 8.8 | 3 (asincronismo) y 6 (reintento) |
+| 1. Notificaciones | B | Eventos REST (`POST /eventos`) de M5, M7 y M9, y agenda de contactos | 8.1, 8.2 | 4 y 6 (agenda) |
+| 2. Documentos | A | QR de un solo uso (generación, consumo atómico, viaje ajeno) | 8.3 | 3 (QR) |
+| 2. Documentos | B | Comprobante PDF y reenvío | 8.4, 8.5 | 5 |
+| 3. Soporte | A | Tickets: creación con JWT, roles e `Idempotency-Key`; modelo y persistencia | 8.7 | 7 |
+| 3. Soporte | B | Tickets: máquina de estados, reapertura, historial, regla del 422 | 8.7 | 7 |
+| 4. Panel | A | Panel: tickets y notificaciones | RNF-15 | 4 y 7 (en el panel) |
+| 4. Panel | B | Panel: QR, comprobantes y simulador de eventos | RNF-15 | 3 y 5 (en el panel) |
+| Tech Lead | — | Arquitectura, decisiones, seguridad (Keycloak/JWT), Docker, integración con M6; observabilidad, k6, CI y E2E | RNF-02, 04, 05, 12, 14, 16, 17, 18 | 1, 2 y 3 |
 
 ### Preguntas probables
 
@@ -163,6 +164,8 @@ con la fila del mapa de arriba y conduce el paso del guion indicado. Completar l
   y el cliente no participa, `403`; `notifications/application/trip-participants.service.ts`)
 - ¿Por qué el simulador está apagado? (`/simulator/*` completa datos ficticios; solo con
   `M8_SIMULATOR_ENABLED=true` y nunca en producción. Los hitos reales entran por `POST /eventos`)
+- ¿Cómo se asegura que las rutas respeten el contrato? (`common/auth/contract-routes.spec.ts`
+  compara cada ruta y sus roles con `openapi.yml`; si alguien agrega una de más, el test falla)
 - ¿Cómo se filtra y pagina `GET /notificaciones`? (en la base, con el total real; `tipoEvento`
   se guarda en `NotificationLog.eventType`)
 - ¿Por qué arquitectura hexagonal? (puertos en `domain/ports`, adaptadores intercambiables:

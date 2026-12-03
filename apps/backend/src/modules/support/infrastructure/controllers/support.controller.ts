@@ -27,10 +27,8 @@ import { SupportService } from '../../application/support.service';
 import {
   CambiarEstadoTicketUnificadoDto,
   CrearTicketUnificadoDto,
-  CreateTicketDto,
   TicketReferenceTypeDto,
   TicketStatusDto,
-  UpdateTicketStatusDto,
 } from '../../application/dto/support.dto';
 import {
   SupportTicketHistoryEntry,
@@ -100,44 +98,6 @@ export class SupportController {
     private readonly supportService: SupportService,
     @Optional() private readonly redis?: RedisService,
   ) {}
-
-  // ─── Rutas Originales G10 (Retrocompatibilidad Frontend y Tests) ────────────
-
-  @Post('support/tickets')
-  @Roles('CLIENTE', 'CONDUCTOR', 'OPERADOR')
-  @ApiOperation({ summary: 'Crear ticket de reclamo o consulta asociado a viaje, reserva o pago (RF-8.7)' })
-  @ApiResponse({ status: 201, description: 'Ticket creado exitosamente' })
-  async createTicket(@Body() dto: CreateTicketDto) {
-    return this.supportService.create(dto);
-  }
-
-  @Get('support/tickets')
-  @Roles('CLIENTE', 'CONDUCTOR', 'OPERADOR')
-  @ApiOperation({ summary: 'Listar tickets de soporte con filtros opcionales (RF-8.7)' })
-  @ApiQuery({ name: 'referenceId', required: false })
-  @ApiQuery({ name: 'status', required: false, enum: ['OPEN', 'IN_PROGRESS', 'RESOLVED', 'CLOSED'] })
-  async listTickets(@Query('referenceId') referenceId?: string, @Query('status') status?: string) {
-    return this.supportService.findAll(referenceId, status);
-  }
-
-  @Get('support/tickets/:ticketId')
-  @Roles('CLIENTE', 'CONDUCTOR', 'OPERADOR')
-  @ApiOperation({ summary: 'Obtener detalle de un ticket de soporte por UUID o ticketNumber (RF-8.7)' })
-  @ApiResponse({ status: 200, description: 'Ticket encontrado' })
-  @ApiResponse({ status: 404, description: 'Ticket no encontrado' })
-  async getTicket(@Param('ticketId') ticketId: string) {
-    return this.supportService.findOne(ticketId);
-  }
-
-  @Patch('support/tickets/:ticketId/status')
-  @Roles('OPERADOR')
-  @ApiOperation({ summary: 'Actualizar el estado de resolución de un ticket (RF-8.7)' })
-  @ApiResponse({ status: 200, description: 'Estado actualizado' })
-  @ApiResponse({ status: 400, description: 'Transición de estado inválida o ticket CLOSED' })
-  @ApiResponse({ status: 404, description: 'Ticket no encontrado' })
-  async updateStatus(@Param('ticketId') ticketId: string, @Body() dto: UpdateTicketStatusDto) {
-    return this.supportService.updateStatus(ticketId, dto);
-  }
 
   // ─── Rutas Canónicas del Contrato Coordinado Definitivo (G10 + G7) ──────────
 
@@ -227,6 +187,7 @@ export class SupportController {
   @ApiQuery({ name: 'status', required: false })
   @ApiQuery({ name: 'page', required: false })
   @ApiQuery({ name: 'size', required: false })
+  @ApiResponse({ status: 200, description: 'Página de tickets' })
   async listarTicketsUnificado(
     @Query('referenciaId') referenciaId?: string,
     @Query('referenceId') referenceId?: string,
@@ -304,7 +265,7 @@ export class SupportController {
     return this.toUnifiedTicket(record);
   }
 
-  @Patch(['tickets/:ticketId', 'tickets/:ticketId/status'])
+  @Patch('tickets/:ticketId')
   @Roles('OPERADOR')
   @ApiOperation({
     summary: 'Cambiar el estado de un ticket (RF-8.7 - Contrato Coordinado)',

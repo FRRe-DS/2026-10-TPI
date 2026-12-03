@@ -56,7 +56,7 @@ ul{margin:0;padding-left:20px;max-width:85ch}li{margin:6px 0}
 <h2>Cómo funciona la comunicación</h2>
 <ul>
 <li><strong>Seguridad:</strong> los módulos llaman a M8 por HTTP con un token de Keycloak y rol SERVICIO.</li>
-<li><strong>Sin esperas:</strong> <code>POST /eventos</code> responde 202 y M8 envía los avisos después. Con RabbitMQ, M6 publica y sigue.</li>
+<li><strong>Sin esperas:</strong> con RabbitMQ, M6 publica el evento y sigue; M8 lo procesa cuando puede. Con <code>POST /eventos</code>, M8 envía los avisos y después responde 202.</li>
 <li><strong>Sin duplicados:</strong> cada evento tiene un identificador; si llega dos veces, se avisa una sola.</li>
 <li><strong>En la demostración:</strong> M6 es el módulo real del Grupo 12. M5, M7 y M9 se representan con scripts que usan sus cuentas de servicio.</li>
 </ul>

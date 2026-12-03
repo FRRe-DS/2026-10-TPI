@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Comunicación de M8</title>
+<style>
+/* VOICE: claro desde lejos, con proyector
+   IDEA: maqueta 3D de la plataforma; los mensajes viajan por las vías hasta M8
+   PICTURE: SVG isométrico dibujado por código, sin librerías
+   COLOUR: piso celeste, M8 azul, un color por módulo; naranja para lo que M8 consulta
+   TYPE AND LAYOUT: fuentes del sistema (anda sin internet); maqueta en la primera pantalla, rutas debajo */
+:root{color-scheme:light;--ink:#10223a;--soft:#43566d;--line:#d5dee7;--floor:#d9eefa}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:#fff;color:var(--ink);font:16px/1.45 "Segoe UI",system-ui,-apple-system,Roboto,sans-serif;overflow-x:clip}
+header{background:linear-gradient(#eef8fe,var(--floor));padding:18px 16px 14px}
+header>*{max-width:1320px;margin-inline:auto}
+main{max-width:1240px;margin:auto;padding:0 max(3vw,16px) 48px}
+h1{font-size:clamp(26px,3vw,36px);line-height:1.1;margin-block:0 4px;text-wrap:balance}
+h2{font-size:24px;line-height:1.2;margin:36px 0 12px}
+p{margin-block:0}
+code{font:600 16px/1.35 Consolas,ui-monospace,Menlo,monospace;overflow-wrap:anywhere}
+#map{display:block;width:100%;height:auto}
+#map text{fill:var(--ink);font-size:16px}
+#map .n{font-size:24px;font-weight:700}
+#map .c{font:600 16px Consolas,ui-monospace,Menlo,monospace}
+#map .w{fill:#fff;font-weight:700}
+#map .tag{display:none;font-size:42px;font-weight:700}
+.m{transition:opacity .25s}
+.pick{cursor:pointer;outline:0}
+.pick:focus-visible .base{stroke:var(--ink);stroke-width:3}
+.sel .m:not(.on){opacity:.13}
+#list{display:none}
+table{border-collapse:collapse;width:100%}
+th,td{text-align:left;padding:8px 14px 8px 0;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--soft);font-weight:600}
+ul{margin:0;padding-left:20px;max-width:85ch}li{margin:6px 0}
+@media(max-width:760px){
+ #map .lab{display:none}#map .tag{display:block}
+ #list{display:grid;gap:14px;margin-top:12px}#list b{font-size:18px}#list code{display:block;margin-top:4px}
+ code{font-size:14px}
+ thead{display:none}tr{display:block;padding:9px 0;border-bottom:1px solid var(--line)}td{display:block;border:0;padding:1px 0}
+}
+@media(prefers-reduced-motion:reduce){.m{transition:none}}
+@media print{*{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+</style>
+</head>
+<body>
+<header>
+<h1>Los módulos le avisan a M8; M8 solo consulta a M1</h1>
+<p>Hacé clic en un módulo para ver solo su conexión. M2, M3 y M4 no se comunican directamente con M8.</p>
+<svg id="map" viewBox="-660 -280 1320 628" role="group" aria-label="M5, M6, M7 y M9 envían información a M8. M8 consulta a M1."></svg>
+<div id="list"></div>
+</header>
+<main>
+<h2>Cómo funciona la comunicación</h2>
+<ul>
+<li><strong>Seguridad:</strong> los módulos llaman a M8 por HTTP con un token de Keycloak y rol SERVICIO.</li>
+<li><strong>Sin esperas:</strong> <code>POST /eventos</code> responde 202 y M8 envía los avisos después. Con RabbitMQ, M6 publica y sigue.</li>
+<li><strong>Sin duplicados:</strong> cada evento tiene un identificador; si llega dos veces, se avisa una sola.</li>
+<li><strong>En la demostración:</strong> M6 es el módulo real del Grupo 12. M5, M7 y M9 se representan con scripts que usan sus cuentas de servicio.</li>
+</ul>
+
+<h2>Los demás endpoints de M8</h2>
+<table>
+<thead><tr><th>Endpoint (con prefijo /api/v1)</th><th>Para qué</th><th>Quién puede usarlo</th></tr></thead>
+<tbody>
+<tr><td><code>POST /viajes/{viajeId}/qr</code></td><td>Generar el QR del viaje</td><td>Cliente, otros módulos</td></tr>
+<tr><td><code>GET /notificaciones</code></td><td>Listar avisos</td><td>Operador, otros módulos</td></tr>
+<tr><td><code>GET /notificaciones/{id}</code></td><td>Ver el estado de un aviso</td><td>Operador, otros módulos</td></tr>
+<tr><td><code>GET /notificaciones/{id}/intentos</code></td><td>Ver los intentos de envío</td><td>Operador, otros módulos</td></tr>
+<tr><td><code>POST /notificaciones</code></td><td>Enviar un aviso manual</td><td>Operador</td></tr>
+<tr><td><code>POST /notificaciones/{id}/reintentos</code></td><td>Reintentar un aviso fallido</td><td>Operador</td></tr>
+<tr><td><code>GET /comprobantes</code></td><td>Listar comprobantes</td><td>Cliente, operador</td></tr>
+<tr><td><code>GET /comprobantes/{id}</code></td><td>Ver un comprobante</td><td>Cliente, operador</td></tr>
+<tr><td><code>GET /comprobantes/{id}/pdf</code></td><td>Descargar el PDF</td><td>Cliente, operador</td></tr>
+<tr><td><code>POST /comprobantes/{id}/reenvios</code></td><td>Reenviar el comprobante por email</td><td>Cliente, operador</td></tr>
+<tr><td><code>POST /tickets</code></td><td>Crear un ticket de soporte</td><td>Cliente, conductor</td></tr>
+<tr><td><code>GET /tickets</code></td><td>Listar tickets</td><td>Cliente, conductor, operador</td></tr>
+<tr><td><code>GET /tickets/{id}</code></td><td>Ver un ticket</td><td>Cliente, conductor, operador</td></tr>
+<tr><td><code>GET /tickets/{id}/historial</code></td><td>Ver los cambios de estado</td><td>Cliente, conductor, operador</td></tr>
+<tr><td><code>PATCH /tickets/{id}</code></td><td>Cambiar el estado de un ticket</td><td>Operador</td></tr>
+<tr><td><code>GET /health</code></td><td>Comprobar que M8 responde</td><td>Cualquiera, sin token</td></tr>
+</tbody>
+</table>
+</main>
+<script>
+{
+const mods=[
+ {id:'M5',role:'Solicitud y despacho',x:-335,y:0,lx:-658,ly:-190,links:[['POST /api/v1/eventos','Viaje solicitado y viaje asignado']]},
+ {id:'M7',role:'Tarifas y pagos',x:0,y:-335,lx:408,ly:-190,links:[['POST /api/v1/eventos','Pago capturado (genera el|comprobante) y reintegro|registrado']]},
+ {id:'M6',role:'Viajes',x:0,y:335,lx:-658,ly:88,links:[['POST /api/v1/qr/validaciones','Valida el QR de inicio del viaje'],['RabbitMQ: m6.events, trip.*','Llegada, inicio, fin y cancelación']]},
+ {id:'M9',role:'Reservas',x:335,y:0,lx:408,ly:88,links:[['POST /api/v1/eventos','Reserva creada, modificada,|confirmada, recordatorio,|activada, cancelada y vencida']]},
+ {id:'M1',role:'Identidad (Keycloak)',x:268,y:268,lx:0,ly:289,mid:1,links:[['GET /realms/ds-2026-realm/protocol/openid-connect/certs','M8 pide las claves públicas para verificar los tokens']]}
+];
+const svg=document.getElementById('map'),still=matchMedia('(prefers-reduced-motion:reduce)').matches;
+const A=.88,B=.42;
+const P=(x,y,z=0)=>[(x-y)*A,(x+y)*B-z];
+const str=a=>a.map(p=>p.map(n=>n.toFixed(1)).join()).join(' ');
+const mix=(c,t,k)=>'#'+[1,3,5].map(i=>Math.round(parseInt(c.substr(i,2),16)*(1-k)+parseInt(t.substr(i,2),16)*k).toString(16).padStart(2,'0')).join('');
+let defs='',n=0;
+// Contorno convexo: une la base y la tapa de cada pieza
+const hull=pts=>{
+  pts=[...pts].sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
+  const half=list=>{const h=[];for(const p of list){while(h.length>1){const a=h[h.length-2],b=h[h.length-1];if((b[0]-a[0])*(p[1]-a[1])-(b[1]-a[1])*(p[0]-a[0])>0)break;h.pop()}h.push(p)}h.pop();return h};
+  return half(pts).concat(half([...pts].reverse()));
+};
+// Prisma de esquinas redondeadas, centrado en x,y; w sobre x, d sobre y, h de alto
+const ring=(x,y,w,d,r,z)=>{
+  const out=[];
+  [[1,1,0],[-1,1,90],[-1,-1,180],[1,-1,270]].forEach(([sx,sy,a0])=>{
+    for(let a=0;a<=90;a+=15){const t=(a0+a)*Math.PI/180;out.push(P(x+sx*(w/2-r)+r*Math.cos(t),y+sy*(d/2-r)+r*Math.sin(t),z))}
+  });
+  return out;
+};
+const slab=(x,y,z,w,d,h,r,c,cls='')=>{
+  const lo=ring(x,y,w,d,r,z),hi=ring(x,y,w,d,r,z+h),id='g'+n++;
+  const X=lo.map(p=>p[0]),x0=Math.min(...X),x1=Math.max(...X),f=(P(x+w/2,y+d/2)[0]-x0)/(x1-x0),s=Math.max(.02,r*.9/(x1-x0));
+  defs+=`<linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="${x0}" x2="${x1}" y1="0" y2="0"><stop offset="${Math.max(0,f-s)}" stop-color="${mix(c,'#10325a',.12)}"/><stop offset="${Math.min(1,f+s)}" stop-color="${mix(c,'#10325a',.36)}"/></linearGradient>`;
+  return `<polygon class="${cls}" points="${str(hull(lo.concat(hi)))}" fill="url(#${id})"/><polygon points="${str(hi)}" fill="${mix(c,'#ffffff',.16)}"/>`;
+};
+const shadow=(x,y,w,d)=>`<polygon points="${str(ring(x+16,y-2,w+10,d+10,20,-8))}" fill="#1c4a70" opacity=".28" filter="url(#blur)"/>`;
+// Dibujar sobre una cara: izquierda (hacia adelante a la izquierda) o derecha
+const left=(x,y,z,s)=>{const p=P(x,y,z);return `<g transform="matrix(${A} ${B} 0 1 ${p[0]} ${p[1]})">${s}</g>`};
+const right=(x,y,z,s)=>{const p=P(x,y,z);return `<g transform="matrix(${A} ${-B} 0 1 ${p[0]} ${p[1]})">${s}</g>`};
+
+const art={
+ M5:(x,y)=>slab(x,y,14,56,12,96,4,'#33496b')+left(x-28,y+6,110,
+   `<rect x="5" y="6" width="46" height="82" rx="4" fill="#e9f7ff"/><path d="M14 76V58H38V42" fill="none" stroke="#2f9fe0" stroke-width="5" stroke-linejoin="round"/><path d="M38 44C30 33 27 29 27 24a11 11 0 0 1 22 0C49 29 46 33 38 44Z" fill="#ef5b4c"/><circle cx="38" cy="24" r="4" fill="#fff"/><circle cx="14" cy="77" r="4" fill="#33496b"/>`),
+ M6:(x,y)=>slab(x,y,20,88,40,20,10,'#ef5b4c')+slab(x-5,y,40,50,34,17,8,'#34506f')+slab(x-5,y,56,46,32,4,8,'#ef5b4c')
+   +left(x-44,y+20,40,'<circle cx="19" cy="19" r="10" fill="#1b2b40"/><circle cx="19" cy="19" r="4" fill="#dfe8ef"/><circle cx="69" cy="19" r="10" fill="#1b2b40"/><circle cx="69" cy="19" r="4" fill="#dfe8ef"/>')
+   +right(x+44,y+20,40,'<rect x="7" y="6" width="7" height="6" rx="2" fill="#fff3c4"/><rect x="26" y="6" width="7" height="6" rx="2" fill="#fff3c4"/>'),
+ M7:(x,y)=>[[-18,-20,7],[-20,18,4],[20,-6,5]].map(([a,b,k])=>Array.from({length:k},(_,i)=>slab(x+a,y+b,14+i*10,34,34,8,17,'#f6b93b')).join('')).join(''),
+ M9:(x,y)=>slab(x,y,14,78,12,74,4,'#ffffff')+left(x-39,y+6,88,
+   `<rect width="78" height="19" fill="#12a08f"/>${[18,60].map(a=>`<rect x="${a-2}" y="-5" width="5" height="13" rx="2" fill="#33496b"/>`).join('')}${Array.from({length:12},(_,i)=>`<rect x="${8+i%4*17}" y="${26+(i>>2)*15}" width="11" height="10" rx="2" fill="${i==6?'#ef5b4c':'#bcd3e2'}"/>`).join('')}`),
+ M1:(x,y)=>{const a=P(x-14,y,50),b=P(x-14,y,62),c=P(x+14,y,62),d=P(x+14,y,50);
+   return `<path d="M${a}L${b}C${P(x-14,y,82)} ${P(x+14,y,82)} ${c}L${d}" fill="none" stroke="#5b6f86" stroke-width="8"/>`+slab(x,y,14,52,22,38,6,'#ff8a2b')+left(x-26,y+11,52,'<circle cx="26" cy="15" r="5.500" fill="#10223a"/><path d="M24 16h4l2 13h-8z" fill="#10223a"/>')}
+};
+// Vía entre dos puntos del piso, con flecha y mensajes en movimiento
+const road=(a,b,c,dash)=>{
+  const p=P(...a),q=P(...b),L=Math.hypot(b[0]-a[0],b[1]-a[1]),u=[(b[0]-a[0])/L,(b[1]-a[1])/L];
+  const at=(t,s)=>P(a[0]+u[0]*t-u[1]*s,a[1]+u[1]*t+u[0]*s);
+  const tip=L*(dash?.86:c==out?.36:.6);
+  let s=`<path d="M${p}L${q}" stroke="#fff" stroke-width="17" stroke-linecap="round"/><path d="M${p}L${q}" stroke="${c}" stroke-width="5" ${dash?'stroke-dasharray="11 8"':''}/><polygon points="${str([at(tip+15,0),at(tip-9,15),at(tip-9,-15)])}" fill="${c}"/>`;
+  if(!still)for(const k of [0,1.6])s+=`<g opacity="0">${slab(0,0,2,17,17,12,4,c)}<animateMotion dur="3.2s" begin="${k}s" repeatCount="indefinite" path="M${p}L${q}"/><animate attributeName="opacity" values="0;1;1;0" keyTimes="0;.1;.88;1" dur="3.2s" begin="${k}s" repeatCount="indefinite"/></g>`;
+  return s;
+};
+const blue='#1769a8',out='#d95f0e',E=90,F=282;
+const roads={
+ M5:road([-F,0],[-E,0],blue),M7:road([0,-F],[0,-E],blue),M9:road([F,0],[E,0],blue),
+ M6:road([-22,F],[-22,E],blue)+road([24,F],[24,E],'#7a4bc2',1)+slab(24,206,0,40,40,10,6,'#9a6be0')+slab(24,206,13,40,40,10,6,'#9a6be0')+slab(24,206,26,40,40,10,6,'#9a6be0')+`<text class="lab" x="-128" y="124">RabbitMQ</text>`,
+ M1:road([E-8,E-8],[226,226],out)
+};
+const g=(id,s,pick)=>`<g class="m ${id}${pick?' pick':''}" ${pick?`data-m="${id}" tabindex="0" role="button" aria-label="Ver la conexión de ${id}"`:''}>${s}</g>`;
+const module=m=>g(m.id,shadow(m.x,m.y,104,104)+slab(m.x,m.y,0,104,104,14,20,'#f7fbfe','base')+art[m.id](m.x,m.y)+`<text class="tag" text-anchor="middle" x="${P(m.x,m.y)[0]}" y="${P(m.x,m.y)[1]+84}">${m.id}</text>`,1);
+const label=m=>{
+  let y=m.ly;const t=(c,s,dy)=>`<text class="${c}" x="${m.lx}" y="${y+=dy}" ${m.mid?'text-anchor="middle"':''}>${s}</text>`;
+  let s=t('n',`${m.id} <tspan font-size="16" font-weight="400">${m.role}</tspan>`,0);
+  m.links.forEach(([c,d],i)=>{s+=t('c',c,i?30:m.mid?23:28);d.split('|').forEach(l=>s+=t('',l,21))});
+  return g(m.id,`<g class="lab">${s}</g>`);
+};
+const face=(i,txt,icon)=>{const z=16+i*42,c=['#1f7fc0','#2b93d6','#3ea8ea'][i];
+  return slab(0,0,z,128,128,36,14,c)+left(-64,64,z+36,`<text class="w" style="fill:#fff;font-size:15px" x="64" y="23" text-anchor="middle">${txt}</text>`)+right(64,64,z+36,`<g transform="translate(52 7)" fill="none" stroke="#fff" stroke-width="2.500" stroke-linejoin="round">${icon}</g>`)};
+const hub=shadow(0,0,176,176)+slab(0,0,0,176,176,14,26,'#f7fbfe')
+ +face(0,'Soporte','<path d="M1 1H25V16H12L6 22V16H1Z"/>')
+ +face(1,'Documentos','<path d="M4 0H16L22 6V22H4ZM9 11H17M9 16H17"/>')
+ +face(2,'Notificaciones','<path d="M1 2H25V20H1ZL13 12L25 2"/>')
+ +(()=>{const p=P(0,0,136);return `<g transform="matrix(${A} ${-B} ${A} ${B} ${p[0]} ${p[1]})"><text style="fill:#fff;font-size:64px;font-weight:800" text-anchor="middle" y="23">M8</text></g>`})();
+let grid='';for(let i=-420;i<=420;i+=60)grid+=`M${P(i,-420)}L${P(i,420)}M${P(-420,i)}L${P(420,i)}`;
+const by=id=>mods.find(m=>m.id==id);
+const body=`<path d="${grid}" stroke="#fff" stroke-width="1.500" mask="url(#fade)"/>`
+ +Object.entries(roads).map(([k,s])=>g(k,s)).join('')
+ +module(by('M5'))+module(by('M7'))+hub+module(by('M6'))+module(by('M9'))+module(by('M1'))+mods.map(label).join('');
+svg.innerHTML=`<defs><filter id="blur" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="8"/></filter><radialGradient id="rg"><stop offset=".5" stop-color="#fff"/><stop offset="1" stop-color="#000"/></radialGradient><mask id="fade" maskUnits="userSpaceOnUse" x="-660" y="-300" width="1320" height="700"><ellipse rx="400" ry="290" fill="url(#rg)"/></mask>${defs}</defs>${body}`;
+document.getElementById('list').innerHTML=mods.map(m=>`<div><b>${m.id}</b> ${m.role}${m.links.map(([c,d])=>`<code>${c}</code>${d.replaceAll('|',' ')}`).join('')}</div>`).join('');
+const small=matchMedia('(max-width:760px)'),fit=()=>svg.setAttribute('viewBox',small.matches?'-430 -282 860 612':'-660 -280 1320 628');
+fit();small.addEventListener('change',fit);
+let cur='';
+const pick=id=>{cur=id==cur?'':id;svg.classList.toggle('sel',!!cur);svg.querySelectorAll('.m').forEach(e=>e.classList.toggle('on',e.classList.contains(cur||'-')))};
+svg.addEventListener('click',e=>{const m=e.target.closest('.pick');pick(m?m.dataset.m:cur)});
+svg.addEventListener('keydown',e=>{const m=e.target.closest('.pick');if(m&&(e.key=='Enter'||e.key==' ')){e.preventDefault();pick(m.dataset.m)}});
+}
+</script>
+</body>
+</html>

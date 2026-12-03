@@ -106,9 +106,9 @@ export class DocumentsController {
     description:
       'Genera un nuevo código QR vigente para el viaje. Si existía un QR previo no consumido, pasa a estado REEMPLAZADO.',
   })
-  @ApiParam({ name: 'viajeId', description: 'Identificador del viaje' })
+  @ApiParam({ name: 'viajeId', description: 'Identificador del viaje', example: 'viaje-qr-1' })
   @ApiHeader({
-    name: 'Idempotency-Key',
+    name: 'idempotency-key',
     required: false,
     description: 'Clave de idempotencia (1-255 caracteres)',
   })
@@ -188,7 +188,7 @@ export class DocumentsController {
     summary: 'Validar y consumir un QR (RF-8.3 / RF-6.4 - Contrato Coordinado)',
   })
   @ApiHeader({
-    name: 'Idempotency-Key',
+    name: 'idempotency-key',
     required: true,
     description: 'Clave de idempotencia obligatoria (1-255 caracteres; admite la clave determinista de 72 de M6)',
   })
@@ -297,6 +297,7 @@ export class DocumentsController {
   @ApiQuery({ name: 'clienteId', required: false })
   @ApiQuery({ name: 'page', required: false })
   @ApiQuery({ name: 'size', required: false })
+  @ApiResponse({ status: 200, description: 'Página de comprobantes' })
   async listarComprobantes(
     @Query('viajeId') viajeId?: string,
     @Query('pagoId') pagoId?: string,
@@ -341,6 +342,7 @@ export class DocumentsController {
     summary: 'Registrar metadatos de comprobante síncronamente (RF-8.4)',
   })
   @ApiResponse({ status: 201, description: 'Comprobante registrado o existente devuelto' })
+  @ApiResponse({ status: 409, description: 'El viaje ya tiene un comprobante con otros datos' })
   async registrarComprobanteUnificado(@Body() dto: RegistrarComprobanteUnificadoDto) {
     const tripId = (dto.viajeId ?? dto.tripId)?.trim();
     const passengerId = (dto.clienteId ?? dto.passengerId)?.trim();

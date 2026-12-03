@@ -187,6 +187,7 @@ export class SupportController {
   @ApiQuery({ name: 'status', required: false })
   @ApiQuery({ name: 'page', required: false })
   @ApiQuery({ name: 'size', required: false })
+  @ApiResponse({ status: 200, description: 'Página de tickets' })
   async listarTicketsUnificado(
     @Query('referenciaId') referenciaId?: string,
     @Query('referenceId') referenceId?: string,

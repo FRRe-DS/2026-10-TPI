@@ -114,6 +114,7 @@ export class NotificationsController {
   @ApiQuery({ name: 'tipoEvento', required: false, enum: TIPOS_EVENTO })
   @ApiQuery({ name: 'page', required: false })
   @ApiQuery({ name: 'size', required: false })
+  @ApiResponse({ status: 200, description: 'Página de notificaciones' })
   @ApiResponse({ status: 401, description: 'No autenticado' })
   @ApiResponse({ status: 403, description: 'Sin permiso (requiere OPERADOR o SERVICIO)' })
   async listarNotificaciones(
@@ -160,8 +161,10 @@ export class NotificationsController {
   @ApiParam({ name: 'notificacionId', description: 'UUID de la notificación' })
   @ApiQuery({ name: 'page', required: false })
   @ApiQuery({ name: 'size', required: false })
+  @ApiResponse({ status: 200, description: 'Página de intentos de entrega' })
   @ApiResponse({ status: 401, description: 'No autenticado' })
   @ApiResponse({ status: 403, description: 'Sin permiso' })
+  @ApiResponse({ status: 404, description: 'No encontrado' })
   async listarIntentos(
     @Param('notificacionId') notificacionId: string,
     @Query('page') page?: string,
@@ -186,6 +189,7 @@ export class NotificationsController {
   @ApiResponse({ status: 403, description: 'Sin permiso (requiere rol OPERADOR)' })
   @ApiResponse({ status: 404, description: 'No encontrado' })
   @ApiResponse({ status: 409, description: 'Solo se puede reintentar una notificación en FALLIDA' })
+  @ApiResponse({ status: 422, description: 'Conflicto de idempotencia' })
   async reintentarNotificacion(
     @Param('notificacionId') notificacionId: string,
     @Headers('idempotency-key') idempotencyKey?: string,

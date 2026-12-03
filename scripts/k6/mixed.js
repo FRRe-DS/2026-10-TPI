@@ -30,6 +30,7 @@ const rampDown = vus === null ? 0 : seconds('PERF_RAMP_DOWN_SECONDS', 10);
 
 const baseUrl = (__ENV.BASE_URL || 'http://localhost:3000').replace(/\/+$/, '');
 const accessToken = required('ACCESS_TOKEN');
+const operatorToken = required('OPERATOR_TOKEN');
 const clientId = __ENV.CLIENT_ID?.trim() || 'k6-client';
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -137,7 +138,7 @@ function runJourney() {
       asunto: 'QR validado',
       mensaje: 'Se validó el QR de tu viaje.',
       referencia: { tipo: 'VIAJE', id: viajeId },
-    }, { 'Idempotency-Key': crypto.randomUUID() });
+    }, { Authorization: `Bearer ${operatorToken}`, 'Idempotency-Key': crypto.randomUUID() });
   notificationsTotal.add(1);
   if (!notification) {
     notificationsSuccess.add(0);

@@ -72,13 +72,6 @@ describe('contract-security.util', () => {
       ).not.toThrow();
 
       expect(() =>
-        assertResourceOwnership(
-          { authenticated: true, sub: 'svc-10', rol: 'NOTIFICACIONES-BE', roles: ['NOTIFICACIONES-BE'] },
-          'usr-2',
-        ),
-      ).not.toThrow();
-
-      expect(() =>
         assertResourceOwnership({ authenticated: false }, 'usr-2'),
       ).not.toThrow();
     });

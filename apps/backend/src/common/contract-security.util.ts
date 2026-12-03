@@ -12,7 +12,7 @@ export interface JwtIdentity {
   roles?: string[];
 }
 
-const PRIVILEGED_ROLES = new Set(['OPERADOR', 'SERVICIO', 'NOTIFICACIONES-BE']);
+const PRIVILEGED_ROLES = new Set(['OPERADOR', 'SERVICIO']);
 
 /**
  * Obtiene la lista normalizada en mayúsculas de roles presentes en una identidad verificada.

@@ -203,7 +203,7 @@ const EVENT_SUBJECTS: Record<string, string> = {
 
 @ApiTags('Eventos')
 @ApiBearerAuth()
-@Controller(['eventos', 'events'])
+@Controller('eventos')
 export class EventsController {
   private readonly logger = new Logger(EventsController.name);
   private readonly processedEvents = new Map<string, { hash: string; response: any }>();

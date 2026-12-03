@@ -65,7 +65,7 @@ export class ResendReceiptUseCase {
       this.logger.warn('Intento de reenvío para comprobante inexistente');
       throw new NotFoundException(
         `No existe comprobante registrado para el viaje "${dto.tripId}". ` +
-        `Primero registralo vía POST /documents/receipts.`,
+        `Primero tiene que emitirse (pago informado por POST /eventos).`,
       );
     }
 

@@ -12,7 +12,6 @@ import { DocumentsService } from '../../application/documents.service';
 import { QrReplacedException } from '../../domain/exceptions/qr-replaced.exception';
 import { GenerateReceiptPdfUseCase } from '../../application/use-cases/generate-receipt-pdf.use-case';
 import { RegisterReceiptUseCase } from '../../application/use-cases/register-receipt.use-case';
-import { RegisterReceiptDto } from '../../application/dto/documents.dto';
 import { ReceiptRecord } from '../../domain/ports/receipt.repository.port';
 import * as crypto from 'crypto';
 import { Response } from 'express';
@@ -98,55 +97,15 @@ describe('DocumentsController (RF-8.3, RF-8.4, RF-8.5)', () => {
     expect(controller).toBeDefined();
   });
 
-  describe('QR Endpoints (RF-8.3)', () => {
-    it('generateQr debe llamar al servicio y retornar el token y dataUrl', async () => {
-      const dto = { tripId: 'trip-1', passengerId: 'usr-1', ttlSeconds: 300 };
-      const result = await controller.generateQr(dto);
-
-      expect(result).toBeDefined();
-      expect(result.token).toBe('qr_trip-1_abc');
-      expect(documentsService.generateQr).toHaveBeenCalledWith(dto);
-    });
-
-    it('verifyQr debe llamar al servicio y retornar confirmación exitosa', async () => {
-      const dto = { token: 'qr_trip-1_abc', tripId: 'trip-1' };
-      const result = await controller.verifyQr(dto);
-
-      expect(result.valid).toBe(true);
-      expect(documentsService.verifyQr).toHaveBeenCalledWith(dto);
-    });
-
-    it('verifyQr debe propagar 404 si el token no existe', async () => {
-      await expect(controller.verifyQr({ token: 'not-found', tripId: 'trip-1' })).rejects.toThrow(
-        NotFoundException,
-      );
-    });
-
-    it('verifyQr debe propagar 410 si el token ya fue utilizado', async () => {
-      await expect(controller.verifyQr({ token: 'used', tripId: 'trip-1' })).rejects.toThrow(
-        GoneException,
-      );
-    });
-
-    it('verifyQr debe propagar 400 si el viaje no coincide', async () => {
-      await expect(controller.verifyQr({ token: 'wrong-trip', tripId: 'trip-2' })).rejects.toThrow(
-        BadRequestException,
-      );
-    });
-  });
-
-  describe('POST /documents/receipts (registerReceipt - RF-8.4)', () => {
-    const dto: RegisterReceiptDto = {
-      tripId: 'trip-abc-123',
-      passengerId: 'usr-p-456',
-      passengerEmail: 'pasajero@ejemplo.com',
-      amount: 3500.5,
-      currency: 'ARS',
-      driverName: 'Juan Conductor',
-    };
-
-    it('debe registrar el comprobante y responder con ReceiptResponseDto formateado', async () => {
-      const response = await controller.registerReceipt(dto);
+  describe('POST /comprobantes (registrarComprobanteUnificado - RF-8.4)', () => {
+    it('debe registrar el comprobante y responder con el formato del contrato', async () => {
+      const response = await controller.registrarComprobanteUnificado({
+        viajeId: 'trip-abc-123',
+        clienteId: 'usr-p-456',
+        clienteEmail: 'pasajero@ejemplo.com',
+        importe: { monto: 3500.5, moneda: 'ARS' },
+        conductorNombre: 'Juan Conductor',
+      });
 
       expect(registerReceiptUseCase.execute).toHaveBeenCalledWith({
         tripId: 'trip-abc-123',
@@ -157,39 +116,23 @@ describe('DocumentsController (RF-8.3, RF-8.4, RF-8.5)', () => {
         driverName: 'Juan Conductor',
       });
 
-      expect(response).toEqual({
-        id: 'receipt-uuid-123',
-        receiptCode: 'REC-2026-00042',
-        tripId: 'trip-abc-123',
-        passengerId: 'usr-p-456',
-        passengerEmail: 'pasajero@ejemplo.com',
-        amount: 3500.5,
-        currency: 'ARS',
-        driverName: 'Juan Conductor',
-        issuedAt: mockOriginalDate.toISOString(),
+      expect(response).toMatchObject({
+        comprobanteId: 'receipt-uuid-123',
+        codigoComprobante: 'REC-2026-00042',
+        viajeId: 'trip-abc-123',
+        clienteId: 'usr-p-456',
+        importe: { monto: 3500.5, moneda: 'ARS' },
+        emitidoEn: mockOriginalDate.toISOString(),
       });
-    });
-
-    it('debe utilizar ARS por defecto si no se especifica currency', async () => {
-      const dtoWithoutCurrency: RegisterReceiptDto = {
-        ...dto,
-        currency: undefined,
-      };
-
-      await controller.registerReceipt(dtoWithoutCurrency);
-
-      expect(registerReceiptUseCase.execute).toHaveBeenCalledWith(
-        expect.objectContaining({ currency: 'ARS' }),
-      );
     });
   });
 
-  describe('GET /documents/receipts/:tripId/download (downloadPdf - RF-8.4)', () => {
+  describe('GET /comprobantes/:comprobanteId/pdf (descargarComprobantePdf - RF-8.4)', () => {
     it('debe regenerar y descargar el PDF cuando el comprobante existe, preservando la fecha de emisión original', async () => {
       (documentsService.findReceiptByTripId as jest.Mock).mockResolvedValue(mockReceiptRecord);
       const res = createMockResponse();
 
-      await controller.downloadPdf('trip-abc-123', res);
+      await controller.descargarComprobantePdf('trip-abc-123', res);
 
       expect(documentsService.findReceiptByTripId).toHaveBeenCalledWith('trip-abc-123');
       expect(registerReceiptUseCase.execute).not.toHaveBeenCalled();
@@ -216,43 +159,12 @@ describe('DocumentsController (RF-8.3, RF-8.4, RF-8.5)', () => {
       (documentsService.findReceiptByTripId as jest.Mock).mockResolvedValue(null);
       const res = createMockResponse();
 
-      await expect(controller.downloadPdf('trip-inexistente', res)).rejects.toThrow(
+      await expect(controller.descargarComprobantePdf('trip-inexistente', res)).rejects.toThrow(
         NotFoundException,
       );
 
       expect(generatePdfUseCase.execute).not.toHaveBeenCalled();
       expect(res.end).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('POST /documents/receipts/resend (resendReceipt - RF-8.5)', () => {
-    const resendDto = {
-      tripId: 'trip-abc-123',
-      email: 'destino@ejemplo.com',
-    };
-
-    it('debe invocar a documentsService.resendReceipt y responder 200 con ResendReceiptResponseDto', async () => {
-      const expectedResponse = {
-        success: true,
-        tripId: 'trip-abc-123',
-        receiptCode: 'REC-2026-00042',
-        sentTo: 'destino@ejemplo.com',
-        timestamp: '2026-10-17T15:40:00.000Z',
-      };
-      (documentsService.resendReceipt as jest.Mock).mockResolvedValue(expectedResponse);
-
-      const result = await controller.resendReceipt(resendDto);
-
-      expect(documentsService.resendReceipt).toHaveBeenCalledWith(resendDto);
-      expect(result).toEqual(expectedResponse);
-    });
-
-    it('debe propagar NotFoundException (404) si el viaje no existe', async () => {
-      (documentsService.resendReceipt as jest.Mock).mockRejectedValue(
-        new NotFoundException('No existe comprobante para este viaje'),
-      );
-
-      await expect(controller.resendReceipt(resendDto)).rejects.toThrow(NotFoundException);
     });
   });
 
@@ -522,17 +434,6 @@ describe('DocumentsController (RF-8.3, RF-8.4, RF-8.5)', () => {
           { token: 'qr_trip-replace_old', viajeId: 'trip-replace' },
           'idem-replaced-1',
         ),
-      ).rejects.toThrow(ConflictException);
-    });
-
-    it('POST /documents/qr/verify debe traducir QrReplacedException a ConflictException (409)', async () => {
-      (documentsService.verifyQr as jest.Mock).mockRejectedValueOnce(new QrReplacedException());
-
-      await expect(
-        controller.verifyQr({
-          token: 'qr_trip-replace_old',
-          tripId: 'trip-replace',
-        }),
       ).rejects.toThrow(ConflictException);
     });
 

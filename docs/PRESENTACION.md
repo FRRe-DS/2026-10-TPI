@@ -51,6 +51,7 @@ node integracion/m6-grupo12/verificar.mjs    # sin red usa las imágenes ya cons
 ```powershell
 git pull                                                  # solo si hubo cambios (con internet)
 node integracion/m6-grupo12/verificar.mjs                 # levanta, prueba y carga los datos
+node integracion/m6-grupo12/limpiar.mjs                   # borra lo que dejaron las pruebas
 ```
 
 El último paso de `verificar.mjs` es `preparar-presentacion.mjs`, que carga los datos de prueba usando las APIs reales con tokens de

@@ -133,20 +133,22 @@ infraestructura → integración**. Las rutas son relativas a `apps/backend/src/
 
 ### Quién presenta qué
 
-Cada uno explica su funcionalidad con la fila del mapa de arriba y conduce el paso del guion
-indicado. Qué leer, en qué orden y qué preguntas esperar está en
+Por células, según [`ROLES.md`](../ROLES.md): 4 células de 2 integrantes (A y B, lo acuerdan
+entre ellos) y el Tech Lead. Cada uno explica su funcionalidad con la fila del mapa de arriba y
+conduce el paso del guion indicado. Qué leer, en qué orden y qué preguntas esperar está en
 [`DISTRIBUCION-ESTUDIO.md`](DISTRIBUCION-ESTUDIO.md).
 
-| Célula | Nombre | Funcionalidad | RF / RNF | Paso del guion |
+| Célula | Integrante | Funcionalidad | RF / RNF | Paso del guion |
 |---|---|---|---|---|
-| 1. Notificaciones | Diego | Eventos de M6 por RabbitMQ (colas, reintentos automáticos, DLX, idempotencia) | 8.1, 8.8 | 3 (asincronismo) |
-| 1. Notificaciones | Martín López Soto | Eventos REST (`POST /eventos`), agenda de contactos y reintento manual | 8.1, 8.6 | 6 |
-| 2. Documentos | Luca Villalba | QR de un solo uso (generación, consumo atómico, viaje ajeno) | 8.3 | 3 (QR) |
-| 2. Documentos | Santino Arechavala | Comprobante PDF y reenvío; Testcontainers | 8.4, 8.5 | 5 |
-| 3. Soporte | Lucas Ghione | Tickets completo: creación con JWT e `Idempotency-Key`, estados, reapertura, historial, regla del 422 | 8.7 | 7 |
-| 4. Panel | Agustín Carrasco Serra | Avisos de reserva del M9 y backoffice de operadores | 8.2, RNF-15 | 4 |
-| 4. Panel | Mauro Stegmayer | Panel: validador de QR y simulador de eventos | RNF-15 | 3 y 4 (en el panel) |
-| Tech Lead | Heber Matta | Arquitectura, decisiones, seguridad (Keycloak/JWT), Docker, integración con M6; observabilidad, k6 y CI | RNF-02, 04, 05, 12, 14, 16, 17, 18 | 1, 2 y 3 |
+| 1. Notificaciones | A | Eventos de M6 por RabbitMQ (colas, reintentos, DLX, idempotencia); seguimiento y reintento manual | 8.1, 8.6, 8.8 | 3 (asincronismo) y 6 (reintento) |
+| 1. Notificaciones | B | Eventos REST (`POST /eventos`) de M5, M7 y M9, y agenda de contactos | 8.1, 8.2 | 4 y 6 (agenda) |
+| 2. Documentos | A | QR de un solo uso (generación, consumo atómico, viaje ajeno) | 8.3 | 3 (QR) |
+| 2. Documentos | B | Comprobante PDF y reenvío | 8.4, 8.5 | 5 |
+| 3. Soporte | A | Tickets: creación con JWT, roles e `Idempotency-Key`; modelo y persistencia | 8.7 | 7 |
+| 3. Soporte | B | Tickets: máquina de estados, reapertura, historial, regla del 422 | 8.7 | 7 |
+| 4. Panel | A | Panel: tickets y notificaciones | RNF-15 | 4 y 7 (en el panel) |
+| 4. Panel | B | Panel: QR, comprobantes y simulador de eventos | RNF-15 | 3 y 5 (en el panel) |
+| Tech Lead | — | Arquitectura, decisiones, seguridad (Keycloak/JWT), Docker, integración con M6; observabilidad, k6, CI y E2E | RNF-02, 04, 05, 12, 14, 16, 17, 18 | 1, 2 y 3 |
 
 ### Preguntas probables
 

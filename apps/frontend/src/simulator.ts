@@ -61,7 +61,7 @@ export async function trackSimulation(
   update: (changes: Partial<SimulationResult>) => void,
   getToken?: () => Promise<string | null>,
 ) {
-  const logsUrl = `${apiBase}/notifications/logs?${new URLSearchParams({ recipient: event.recipient })}`;
+  const logsUrl = `${apiBase}/notificaciones?${new URLSearchParams({ destinatarioId: event.recipient, size: '100' })}`;
   const receiptUrl = event.receiptTripId
     ? `${apiBase}/comprobantes/${encodeURIComponent(event.receiptTripId)}`
     : undefined;
@@ -72,14 +72,16 @@ export async function trackSimulation(
     const token = getToken ? await getToken() : null;
     for (let attempt = 0; attempt < 8; attempt++) {
       await Promise.all([
-        !delivery && readJson(logsUrl, token).then((logs: {
-          eventId: string;
-          status: 'SENT' | 'FAILED' | 'PENDING';
-          lastError?: string;
-        }[] | null) => {
-          const log = logs?.find(item => item.eventId === event.eventoId);
-          if (log?.status === 'SENT' || log?.status === 'FAILED') {
-            delivery = { status: log.status, error: log.lastError };
+        !delivery && readJson(logsUrl, token).then((page: {
+          items: {
+            eventoId?: string;
+            estado: 'ENVIADA' | 'FALLIDA' | 'PENDIENTE';
+            ultimoError?: string;
+          }[];
+        } | null) => {
+          const log = page?.items.find(item => item.eventoId === event.eventoId);
+          if (log?.estado === 'ENVIADA' || log?.estado === 'FALLIDA') {
+            delivery = { status: log.estado === 'ENVIADA' ? 'SENT' : 'FAILED', error: log.ultimoError };
             update({ delivery });
           }
         }).catch(() => undefined),

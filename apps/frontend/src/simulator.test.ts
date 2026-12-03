@@ -21,9 +21,9 @@ describe('Frontend Event Simulator helpers (RNF-15)', () => {
     globalThis.fetch = (async (input: string | URL | Request) => {
       const url = String(input);
       calledUrls.push(url);
-      if (url.includes('/notifications/logs')) {
+      if (url.includes('/notificaciones?')) {
         return new Response(
-          JSON.stringify([{ eventId: 'evt-sim-1', status: 'SENT' }]),
+          JSON.stringify({ items: [{ eventoId: 'evt-sim-1', estado: 'ENVIADA' }] }),
           { status: 200 },
         );
       }

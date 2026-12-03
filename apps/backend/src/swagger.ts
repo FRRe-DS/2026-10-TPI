@@ -4,11 +4,9 @@ import { OpenAPIObject, SwaggerCustomOptions } from '@nestjs/swagger';
 const CLIENTE_ID = 'c1e00000-0000-4000-8000-000000000001';
 const CLIENTE_EMAIL = 'cliente1@ejemplo.test';
 const LAST_QR_PLACEHOLDER = 'ULTIMO_QR_GENERADO';
+const NEW_ID_PLACEHOLDER = 'NUEVO_ID';
 
-/**
- * Cuerpos de ejemplo que funcionan sin editarlos. Los identificadores que M8 no acepta repetir
- * (eventos y comprobantes) se generan de nuevo cada vez que se recarga la página.
- */
+/** Cuerpos de ejemplo que funcionan sin editarlos. */
 function bodyExamples(): Record<string, unknown> {
   const viajeId = randomUUID();
   const importe = { monto: 4200, moneda: 'ARS' };
@@ -36,15 +34,38 @@ function bodyExamples(): Record<string, unknown> {
       titulo: 'Problema con la tarifa debitada',
       descripcion: 'El conductor cobró un recargo no estipulado.',
     },
-    'post /eventos': {
-      eventoId: randomUUID(),
-      tipo: 'VIAJE_FINALIZADO',
-      origen: 'M6',
+  };
+}
+
+/** Evento listo para enviar: cada Execute lleva un `eventoId` nuevo y por eso genera otro aviso. */
+function eventExample(origen: string, tipo: string, extra: object = {}) {
+  return {
+    value: {
+      eventoId: NEW_ID_PLACEHOLDER,
+      tipo,
+      origen,
       ocurridoEn: new Date().toISOString(),
-      viajeId,
+      viajeId: NEW_ID_PLACEHOLDER,
       destinatarios: [{ usuarioId: CLIENTE_ID, rol: 'CLIENTE', email: CLIENTE_EMAIL }],
-      detalle: { origen: 'Av. 9 de Julio 1200', destino: 'UTN FRRe - French 414', importe },
+      ...extra,
     },
+  };
+}
+
+function eventExamples() {
+  const detalle = { importe: { monto: 4200, moneda: 'ARS' } };
+  return {
+    'M6: el conductor llegó': eventExample('M6', 'VIAJE_ARRIBO_CONDUCTOR'),
+    'M6: el viaje comenzó': eventExample('M6', 'VIAJE_INICIADO'),
+    'M6: el viaje terminó (con comprobante PDF)': eventExample('M6', 'VIAJE_FINALIZADO', { detalle }),
+    'M7: pago recibido (con comprobante PDF)': eventExample('M7', 'PAGO_CAPTURADO', {
+      pagoId: NEW_ID_PLACEHOLDER,
+      detalle,
+    }),
+    'M9: reserva confirmada': eventExample('M9', 'RESERVA_CONFIRMADA', {
+      viajeId: undefined,
+      reservaId: NEW_ID_PLACEHOLDER,
+    }),
   };
 }
 
@@ -78,6 +99,8 @@ export function completeDocument(document: OpenAPIObject, apiPrefix: string): Op
   }
   const ticketStatus = jsonBody('patch', '/tickets/{ticketId}');
   if (ticketStatus) ticketStatus.examples = TICKET_STATUS_EXAMPLES;
+  const event = jsonBody('post', '/eventos');
+  if (event) event.examples = eventExamples();
   for (const { get, post, patch } of Object.values(document.paths)) {
     for (const operation of [get, post, patch]) {
       if (operation?.security) {
@@ -159,19 +182,22 @@ window.addEventListener('load', function () {
 `;
 
 /**
- * Recuerda el último QR generado y lo envía donde el cuerpo dice ULTIMO_QR_GENERADO, para no tener
- * que copiarlo a mano en `POST /qr/validaciones`. El valor real se ve en el recuadro "Curl".
+ * Completa los cuerpos al enviarlos: ULTIMO_QR_GENERADO pasa a ser el último QR generado y cada
+ * NUEVO_ID, un identificador nuevo. El valor real se ve en el recuadro "Curl".
  */
-const LAST_QR = `
+const FILL_BODY = `
 window.guardarUltimoQr = function (res) {
   if (res.status === 201 && /\\/viajes\\/[^/]+\\/qr$/.test(res.url)) {
     localStorage.setItem('ultimoQr', JSON.parse(res.text).token);
   }
   return res;
 };
-window.usarUltimoQr = function (req) {
-  var qr = localStorage.getItem('ultimoQr');
-  if (qr && typeof req.body === 'string') req.body = req.body.replace('${LAST_QR_PLACEHOLDER}', qr);
+window.completarCuerpo = function (req) {
+  if (typeof req.body === 'string') {
+    var qr = localStorage.getItem('ultimoQr');
+    if (qr) req.body = req.body.replace('${LAST_QR_PLACEHOLDER}', qr);
+    req.body = req.body.replace(/${NEW_ID_PLACEHOLDER}/g, function () { return crypto.randomUUID(); });
+  }
   return req;
 };
 `;
@@ -181,11 +207,11 @@ export function swaggerOptions(apiPrefix: string, devSessions: boolean): Swagger
     patchDocumentOnRequest: (_req, _res, document) => completeDocument(document, apiPrefix),
     ...(devSessions
       ? {
-          customJsStr: [SESSION_BAR.replace('__PREFIX__', apiPrefix), LAST_QR],
+          customJsStr: [SESSION_BAR.replace('__PREFIX__', apiPrefix), FILL_BODY],
           swaggerOptions: {
             persistAuthorization: true,
             responseInterceptor: new Function('res', 'return window.guardarUltimoQr(res);'),
-            requestInterceptor: new Function('req', 'return window.usarUltimoQr(req);'),
+            requestInterceptor: new Function('req', 'return window.completarCuerpo(req);'),
           },
         }
       : {}),

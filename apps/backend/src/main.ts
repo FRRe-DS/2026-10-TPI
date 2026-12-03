@@ -104,13 +104,11 @@ async function bootstrap() {
       bearerFormat: 'JWT',
       description: 'JWT firmado emitido por M1/Keycloak (verificado contra JWKS) o proveedor local en desarrollo.',
     })
-    .addTag('Salud')
+    .addTag('Health')
     .addTag('Eventos')
     .addTag('Notificaciones')
-    .addTag('QR')
-    .addTag('Comprobantes')
-    .addTag('Tickets')
-    .addTag('Simulador de Eventos')
+    .addTag('Documentos y QR')
+    .addTag('Soporte y Tickets')
     .build();
 
   const document = SwaggerModule.createDocument(app, config);
